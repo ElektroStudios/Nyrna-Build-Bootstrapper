@@ -231,7 +231,18 @@ This requires initialized compatible tools and all locked Dart packages in the s
 
 ## AI Agent Support
 
-Project-specific instructions are provided in [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md). The synchronized skills under `.agents/skills/` and `.claude/skills/` document dependency resolution, source acquisition, Windows packaging, integrity and testing requirements. They are for repository maintenance and are not required to run the bootstrapper.
+This repository includes project-specific instructions and skills for AI-assisted development, code review, maintenance, documentation and testing.
+
+- [`AGENTS.md`](AGENTS.md): shared engineering instructions and mandatory project skill for Codex and compatible agents.
+- [`CLAUDE.md`](CLAUDE.md): Claude Code entry point for the same shared instructions.
+- [`.agents/skills/nyrna-build-bootstrapper/`](.agents/skills/nyrna-build-bootstrapper/): project skill and technical references for Codex and compatible agents.
+- [`.claude/skills/nyrna-build-bootstrapper/`](.claude/skills/nyrna-build-bootstrapper/): synchronized equivalent skill for Claude Code.
+
+The guidance covers Windows PowerShell compatibility, source acquisition, dynamic Flutter and Dart SDK resolution, Visual Studio multi-instance discovery and selective component provisioning, Windows SDK selection, locked dependency restoration, Git dependency recovery, portable Inno Setup provisioning, cache and download integrity, isolated compilation, application deployment, distribution packaging, regression verification, and release preparation.
+
+Future toolchain design requirements are distinguished from implemented features. Both skill copies must be kept synchronized.
+
+These files are for contributors and AI agents only. They are not required to run the standalone build script and do not introduce additional runtime dependencies.
 
 ## Testing & Known Limitations
 
