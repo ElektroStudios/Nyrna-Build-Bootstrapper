@@ -1,3 +1,5 @@
+![Nyrna — Tell games and apps it is nap time](./images/banner.png)
+
 # Nyrna Interactive Build Bootstrapper
 
 ## Overview
@@ -263,3 +265,5 @@ The script is provided as-is. Review it and the source revision before running i
 ## License
 
 This project is licensed under the **MIT License** (`MIT`). See the [LICENSE](LICENSE) file for details.
+
+The Nyrna banner (`images/banner.png`) contains branding associated with the [Nyrna project](https://github.com/Merrit/nyrna). The original artwork and branding may be subject to separate copyright and trademark rights. The MIT license of this repository does not extend to third-party artwork or branding; any applicable rights remain with their respective holders.
