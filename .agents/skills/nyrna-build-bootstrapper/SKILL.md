@@ -18,13 +18,8 @@ Use this skill for every repository task. Read the mandatory references in full 
 - [Toolchain resolution](references/toolchain-resolution.md): dynamic Flutter/Dart constraints, verified SDK caches and Visual Studio selection.
 - [Build and deployment](references/build-and-deployment.md): locked packages, generators, Windows CMake compilation and official packaging.
 - [Testing and verification](references/testing-and-verification.md): parser fixtures, mock installers, real Windows verification and negative cases.
-- [Lessons and regressions](references/lessons-and-regressions.md): inherited safeguards and actual validation boundaries.
+- [Lessons and regressions](references/lessons-and-regressions.md): historical failures, established safeguards and observed validation.
 - [Delivery and release](references/delivery-and-release.md): scope, ZIP delivery, synchronized skills and documentation.
-
-## Mandatory side-effect constraints
-
-- Reject whitespace in project paths and explicit SDK/Pub cache settings before provisioning. Do not automatically redirect or move any directory or override a configured cache.
-- Inno Setup is never installed. Reuse an existing compatible compiler or extract a verified official stable 6.x installer with the verified author-published innounp-2 ZIP into the selected cache. No install fallback.
 
 ## Workflow
 

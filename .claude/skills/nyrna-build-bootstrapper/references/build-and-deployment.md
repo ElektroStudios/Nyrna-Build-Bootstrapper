@@ -23,4 +23,4 @@ Before build or code generation, the selected Flutter SDK must satisfy both the 
 
 ## Native-hook path compatibility
 
-Reject whitespace in the script directory, resolved source, toolchain, distribution, explicit Flutter SDK or configured Pub cache before confirmation/provisioning. Default sibling paths never change automatically. Discovered incompatible SDKs are reported and skipped; do not reject standard system program paths. Never redirect to a drive root, overwrite an explicitly selected cache, move files, patch SDK hooks, rewrite locked dependencies, rely on 8.3 names or create aliases. Preserve existing caches and restore the process environment. Installer/Both must use a reusable cached or existing compiler; acquire missing Inno Setup compiler files by verified portable extraction, not installation.
+Preserve the early path checks in [Repository and contracts](repository-and-contracts.md) and [Safety and integrity](safety-and-integrity.md). Do not patch Dart hooks or modify locked dependencies to bypass them. For Installer/Both, use the compiler acquisition and validation protocol in [Toolchain resolution](toolchain-resolution.md).

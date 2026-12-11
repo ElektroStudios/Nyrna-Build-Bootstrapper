@@ -1,9 +1,14 @@
-# Nyrna Build Bootstrapper
+# Claude Instructions
 
-## Mandatory project skill
+Shared repository instructions:
 
-Use `nyrna-build-bootstrapper` for every repository task, including implementation, review, defect investigation, testing, refactoring, documentation and release preparation.
+@AGENTS.md
 
-Claude Code: read `.claude/skills/nyrna-build-bootstrapper/SKILL.md` and its mandatory references in full, then the relevant task-specific references. If that copy is unavailable, use the identical `.agents/skills/nyrna-build-bootstrapper/SKILL.md` tree. Use one copy, not both. Follow the project-wide contracts and non-negotiable requirements in [AGENTS.md](AGENTS.md).
+## Project skills
 
-Inspect the actual implementation and selected upstream source before changing behavior. Preserve Windows PowerShell 5.1, standalone and existing-checkout modes, minimal Visual Studio provisioning, source isolation, lockfile integrity, artifact validation and no-publication policy. Keep both skill trees byte-identical. Report unavailable checks and deliver requested changes in a ZIP without altering remote Git state.
+Use the mandatory project skill specified in `AGENTS.md`.
+Prefer `.claude/skills/nyrna-build-bootstrapper/SKILL.md`.
+If unavailable, fall back to `.agents/skills/nyrna-build-bootstrapper/SKILL.md`.
+Never load both copies simultaneously. Resolve references relative to the selected skill directory. Read all mandatory and relevant task references before making changes.
+
+Report inaccessible instructions explicitly; never invent their contents or claim compliance with unread material.
