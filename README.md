@@ -235,7 +235,7 @@ Project-specific instructions are provided in [AGENTS.md](AGENTS.md) and [CLAUDE
 
 - **Visual Studio setup diagnostics:** The native installer may report cancelled background channel/feed requests and non-applicable packages during a successful setup. The bootstrapper preserves those logs, checks the installer exit code, then validates actual compiler/SDK files and Flutter discovery; an exit code of zero alone is not sufficient.
 
-- **Initial validation:** This implementation was statically reviewed against upstream source files and the sibling bootstrappers. No real Windows build, Visual Studio installation, application launch or installer installation is claimed for the initial delivery. The included isolated regression script is intended for Windows PowerShell 5.1 and does not perform downloads or installations:
+- **Validation:** This bootstrapper has been tested on real Windows 10 x64 environments, including clean virtual machines and systems with an existing toolchain. Testing has covered automatic dependency acquisition, Visual Studio Build Tools and Windows SDK installation, dynamic Flutter SDK selection, locked dependency restoration, Git dependency recovery, source generation, successful native compilation, and generation of both portable ZIP and Windows installer distributions. The included isolated regression script is designed for Windows PowerShell 5.1 and does not perform downloads or installations:
 
   ```powershell
   powershell.exe -NoProfile -File .\tests\Test-Bootstrapper.ps1
