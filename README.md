@@ -108,7 +108,7 @@ Flutter controls which bundled CMake executable and generator family it invokes.
 
 ### Optional command-line parameters
 
-| Parameter&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; | Description |
+| Parameter&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; | Description |
 | --- | --- |
 | `-RepoDir <path>` | Build an existing Nyrna checkout as-is. |
 | `-DistDir <path>` | Parent directory for timestamped output folders. Defaults to `nyrna-build` beside the source. |
