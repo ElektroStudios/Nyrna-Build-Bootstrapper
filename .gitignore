@@ -1,0 +1,12 @@
+# Standalone source checkout and generated build/toolchain data.
+/nyrna/
+/nyrna-build/
+/nyrna-toolchain/
+/.nyrna-clone-*/
+
+# Local artifacts.
+*.zip
+*.log
+*.partial
+Thumbs.db
+Desktop.ini

@@ -1,0 +1,15 @@
+# Source acquisition and revision handling
+
+## Two supported modes
+
+- `Test-Source` checks the Nyrna manifest identity and required build files, including `pubspec.yaml`, `pubspec.lock`, `BUILDING.md`, `lib/main.dart`, Windows CMake configuration, Windows workflow and native asset. Installer/Both also require the official `.iss` layout. Review the actual selected revision before changing these checks.
+- Prefer explicit `-RepoDir`; otherwise walk enclosing directories from `$PSScriptRoot` to a complete source, stopping at an unrelated Git root. Recognized incomplete Nyrna sources fail rather than triggering a nested clone. Do not use the caller's current directory as an implicit source. Relative explicit parameters resolve through PowerShell's filesystem provider.
+- Standalone mode obtains the official HTTPS origin and `main` branch, with full history and recursive submodules; stage privately then validate Git root, origin and branch before moving to `nyrna`. Preserve existing arbitrary or incomplete directories and report recovery instructions, never delete to retry.
+- Existing standalone clone is reused without fetching by default. `-UpdateSource` requires clean status including untracked files, official origin and branch, fetches tags and branch, checks `HEAD` ancestry of `FETCH_HEAD`, merges `--ff-only`, and initializes/updates submodules. Reject divergence/local-ahead, wrong branch/origin, detached HEAD and dirty state. Never reset, stash, clean, force-pull or automatically switch branches. In-tree and explicit source modes reject `-UpdateSource`.
+
+## Snapshot and source integrity
+
+- Create a unique owned snapshot under the selected cache, outside the original checkout and final distributions. Copy ordinary local source files, including edits and untracked inputs. Exclude root `.git`, `build`, `output`, `.dart_tool`, `.idea`, root plugin metadata and `windows/flutter/ephemeral`; exclude nested Git metadata. Reject reparse points in inputs rather than dereferencing them. Do not copy stale generated binaries into a new build.
+- Preserve revision and dirty status separately in build-info. Use the actual source's manifest and lockfile, not the latest remote file. An archive without `.git` is supported with unknown revision/dirty state. Git is still needed for pinned Git dependencies in Pub.
+- The snapshot is a copy, not an atomic filesystem transaction or a Git worktree. Relative local dependencies outside it are unsupported unless a future implementation explicitly supports them. Avoid concurrent unrelated source modifications while copying. Do not claim a status check establishes byte-for-byte integrity of every source file.
+- All code generation, plugin links, Flutter CMake caches, installer staging and generated CMake selection files belong in the snapshot or owned output stage. Verify manifest and lock hashes after build. Original checkout should not acquire generated files; preserve existing generated directories if already present. Source update is the only intentionally authorized original-source mutation.
