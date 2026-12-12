@@ -94,9 +94,19 @@ function Assert-WindowsFilePath([string] $FilePath, [switch] $Directory) {
     }
 }
 
+# The short key names the file only. Callers must verify the complete published digest.
+function Get-CompactCacheFile([string] $Directory, [string] $Digest, [string] $Suffix, [string] $Prefix = '') {
+    if ($Digest -notmatch '^(?:[a-f0-9]{40}|[a-f0-9]{64}|[a-f0-9]{128})$') { throw 'Invalid cache digest.' }
+    $short = [IO.Path]::Combine($Directory,($Prefix + $Digest.Substring(0,16) + $Suffix))
+    $old = [IO.Path]::Combine($Directory,($Prefix + $Digest + $Suffix))
+    if (-not [IO.File]::Exists($short) -and $old.Length -lt 260 -and [IO.File]::Exists($old)) { return $old }
+    return $short
+}
+
 function New-StagingPath([string] $Parent, [string] $Prefix) {
-    # Keep the entire GUID while reducing its filename representation to 22 characters.
-    $token = [Convert]::ToBase64String([guid]::NewGuid().ToByteArray()).TrimEnd('=').Replace('+','-').Replace('/','_')
+    # Keep a short random suffix and reject collisions before creating anything.
+    $token = [guid]::NewGuid().ToString('N').Substring(0,12)
+    if ($Prefix -ceq '.f') { $token = $token.Substring(0,8) }
     $candidate = [IO.Path]::Combine($Parent,($Prefix + $token))
     Assert-WindowsFilePath $candidate -Directory
     if (Test-Path -LiteralPath $candidate) { throw "Staging path already exists: $candidate" }
@@ -269,7 +279,7 @@ function New-DownloadStagingPath([string]$FinalPath) {
     if ($FinalPath.Length -ge 260) { throw 'Download cache path is too long for legacy Windows tools. Use a shorter -BaseDir; existing cache files are preserved.' }
     $directory = [IO.Path]::GetDirectoryName($FinalPath)
     if ([string]::IsNullOrWhiteSpace($directory)) { throw 'Expected an absolute download cache path.' }
-    $temporary = [IO.Path]::Combine($directory,('download-' + [Guid]::NewGuid().ToString('N') + '.part'))
+    $temporary = [IO.Path]::Combine($directory,('d-' + [Guid]::NewGuid().ToString('N').Substring(0,12) + '.part'))
     if ($temporary.Length -ge 260) { throw 'Download staging path is too long. Use a shorter -BaseDir.' }
     if ([IO.File]::Exists($temporary) -or [IO.Directory]::Exists($temporary)) { throw 'Download staging path already exists; preserved.' }
     $temporary
@@ -347,9 +357,15 @@ function Receive-DownloadFile([string]$Uri,[string]$Path,[int]$TimeoutSec=900,[s
     $curl = Get-DownloadCurl
     if ($curl) {
         Write-Host 'Download transport: curl.exe'
-        # A present, compatible curl failing is an actionable error, not a reason to redownload.
-        Invoke-CurlDownload $curl $Uri $Path -NoRedirect:$NoRedirect
-    } else {
+        try { Invoke-CurlDownload $curl $Uri $Path -NoRedirect:$NoRedirect }
+        catch {
+            if ($_.Exception.Message -notmatch '^curl\.exe download failed \(exit (5|6|7|16|18|22|28|52|55|56|92)\)\.$') { throw }
+            Write-Warning "$($_.Exception.Message) Trying another HTTPS transport."
+            if ([IO.File]::Exists($Path)) { [IO.File]::Delete($Path) }
+            $curl = $null
+        }
+    }
+    if (-not $curl) {
         $completed = $false
         if (Get-Command -Name Start-BitsTransfer -ErrorAction SilentlyContinue) {
             Write-Host 'Download transport: BITS (foreground)'
@@ -390,6 +406,155 @@ function Test-PortableTool([string] $Exe, [string] $VersionPattern) {
     return ((Capture $Exe @('--version')) -match $VersionPattern)
 }
 
+function Refresh-FallbackPath {
+    $entries = @($env:Path -split ';') + @([Environment]::GetEnvironmentVariable('Path','Machine') -split ';') + @([Environment]::GetEnvironmentVariable('Path','User') -split ';')
+    $env:Path = (($entries | Where-Object { $_ } | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) } | Select-Object -Unique) -join ';')
+}
+
+# A command alias may exist without a working App Installer registration.
+# Probe the actual executable and also check the standard per-user alias path
+# when the current console inherited an old PATH.
+function Find-WorkingWinGet {
+    $candidates = @(Get-Command 'winget.exe' -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
+    $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
+    if ($localAppData) {
+        $aliasPath = Join-Path $localAppData 'Microsoft\WindowsApps\winget.exe'
+        if (Test-Path -LiteralPath $aliasPath -PathType Leaf) { $candidates += $aliasPath }
+    }
+    foreach ($candidate in ($candidates | Where-Object { $_ } | Select-Object -Unique)) {
+        try { $version = & $candidate --version 2>$null; if ($LASTEXITCODE -ne 0) { continue } } catch { continue }
+        if ($version -match '(?m)^v?\d+\.\d+') { return $candidate }
+    }
+    return $null
+}
+
+# Register an existing/provisioned App Installer without downloading an update.
+# This is a recovery probe, not a mandatory prerequisite: a clean Windows image
+# may have no package to register yet.
+function Register-ExistingAppInstaller {
+    $command = Get-Command 'Add-AppxPackage' -ErrorAction SilentlyContinue
+    if ($null -eq $command -or -not $command.Parameters.ContainsKey('RegisterByFamilyName')) { return }
+    try {
+        Add-AppxPackage -RegisterByFamilyName -MainPackage 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe' -ErrorAction Stop | Out-Null
+    } catch {
+        Write-Warning "App Installer registration did not succeed: $($_.Exception.Message)"
+    }
+}
+
+function Install-WinGetClient {
+    if ($NoInstall) { throw 'WinGet setup disabled by -NoInstall.' }
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    if ([Environment]::OSVersion.Version.Build -lt 17763) {
+        throw 'WinGet requires Windows 10 version 1809 (build 17763) or a newer supported Windows release.'
+    }
+    Step 'Bootstrapping WinGet using Microsoft.WinGet.Client'
+    try {
+        $module = Get-Module -ListAvailable -Name 'Microsoft.WinGet.Client' | Sort-Object Version -Descending | Select-Object -First 1
+        if ($null -eq $module) {
+            # Older Windows PowerShell installations may lack the NuGet provider.
+            # TLS 1.2 has already been enabled by the main script.
+            $provider = Get-PackageProvider -Name NuGet -ListAvailable -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [version]'2.8.5.201' } | Select-Object -First 1
+            if ($null -eq $provider) {
+                Write-Host 'Installing NuGet package provider (current user)...'
+                Install-PackageProvider -Name NuGet -MinimumVersion '2.8.5.201' -Scope CurrentUser -Force -ErrorAction Stop | Out-Null
+            }
+            $gallery = Get-PSRepository -Name PSGallery -ErrorAction Stop
+            if ($gallery.SourceLocation.TrimEnd('/') -notin @('https://www.powershellgallery.com/api/v2','https://powershellgallery.com/api/v2')) {
+                throw "PSGallery does not point to the official PowerShell Gallery: $($gallery.SourceLocation)"
+            }
+            Write-Host 'Installing Microsoft.WinGet.Client from PSGallery (current user)...'
+            Install-Module -Name Microsoft.WinGet.Client -Repository PSGallery -Scope CurrentUser -Force -Confirm:$false -ErrorAction Stop
+            $module = Get-Module -ListAvailable -Name 'Microsoft.WinGet.Client' | Sort-Object Version -Descending | Select-Object -First 1
+        }
+        if ($null -eq $module) { throw 'Microsoft.WinGet.Client could not be located after installation.' }
+        Import-Module -Name $module.Path -ErrorAction Stop
+        $repair = Get-Command 'Microsoft.WinGet.Client\Repair-WinGetPackageManager' -ErrorAction Stop
+        if (-not $repair.Parameters.ContainsKey('Latest')) { throw 'The installed Microsoft.WinGet.Client module does not support -Latest. Update the module before retrying.' }
+        Write-Host 'Installing or repairing the stable WinGet client for the current user...'
+        # Do not use -Force: it can terminate a running WinGet client.
+        & $repair -Latest -ErrorAction Stop | Out-Host
+    } catch {
+        throw "WinGet bootstrap failed: $($_.Exception.Message). AppX deployment, PowerShell Gallery and GitHub release downloads must be available. See https://learn.microsoft.com/windows/package-manager/winget/ for supported setup methods."
+    }
+}
+
+function Ensure-WinGet {
+    $ProgressPreference = 'SilentlyContinue'
+    Refresh-FallbackPath
+    $winget = Find-WorkingWinGet
+    if ($winget) { return $winget }
+    if ($NoInstall) { throw 'WinGet is unavailable; installation disabled by -NoInstall.' }
+
+    Step 'Checking App Installer registration'
+    Register-ExistingAppInstaller
+    Refresh-FallbackPath
+    $winget = Find-WorkingWinGet
+    if ($winget) { return $winget }
+
+    Install-WinGetClient
+
+    Refresh-FallbackPath
+    $winget = Find-WorkingWinGet
+    if (-not $winget) {
+        Register-ExistingAppInstaller
+        Refresh-FallbackPath
+        $winget = Find-WorkingWinGet
+    }
+    if (-not $winget) {
+        throw 'WinGet bootstrap completed but winget.exe is still unavailable or cannot run. Check the App Installer execution alias, AppX deployment logs and applicable Windows policies, then rerun the script.'
+    }
+    Write-Host "WinGet available: $winget" -ForegroundColor Green
+    return $winget
+}
+
+function Install-FallbackPackage([string] $Id, [string] $Version = '') {
+    if ($NoInstall) { throw "Missing prerequisite: $Id. Installation disabled by -NoInstall." }
+    $winget = Ensure-WinGet
+    Step "Installing $Id"
+    $arguments = @('install','--id',$Id,'--exact','--source','winget','--silent','--disable-interactivity','--accept-package-agreements','--accept-source-agreements')
+    if ($Id -ne 'JRSoftware.InnoSetup') { $arguments += @('--architecture','x64') }
+    if ($Version) { $arguments += @('--version',$Version) }
+    # Never force an upgrade or downgrade of a developer's existing tools.
+    $arguments += '--no-upgrade'
+    # PACKAGE_ALREADY_INSTALLED is acceptable only if the subsequent tool check succeeds.
+    # WinGet emits UTF-8 and redraws its progress in the native console.
+    # Do not route its stdout through the PowerShell object pipeline.
+    $previousEncoding = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+        Write-Host "> $winget $($arguments -join ' ')" -ForegroundColor DarkGray
+        # The arguments above are whitespace-free switches, package IDs and versions.
+        $process = Start-Process -FilePath $winget -ArgumentList $arguments -NoNewWindow -Wait -PassThru
+        $code = $process.ExitCode
+        if (@(0,-1978335135) -notcontains $code) {
+            throw "$winget failed with exit code $code (0x$('{0:X8}' -f $code))."
+        }
+    } finally {
+        [Console]::OutputEncoding = $previousEncoding
+    }
+    Refresh-FallbackPath
+}
+
+function Test-ToolUnavailable([Exception] $Failure) {
+    # Only availability failures may switch providers or start an installer.
+    while ($null -ne $Failure) {
+        if ($Failure -is [OperationCanceledException] -or $Failure -is [System.Management.Automation.PipelineStoppedException]) { return $false }
+        if ($Failure -is [Net.WebException]) {
+            return ($Failure.Status.ToString() -in @('NameResolutionFailure','ProxyNameResolutionFailure','ConnectFailure','ConnectionClosed','ProtocolError','Timeout','ReceiveFailure','SendFailure','KeepAliveFailure'))
+        }
+        if ($Failure -is [TimeoutException] -or $Failure -is [Net.Sockets.SocketException] -or
+            $Failure.GetType().Name -eq 'HttpResponseException' -or $Failure.Data['MissingReleaseAsset']) { return $true }
+        $Failure = $Failure.InnerException
+    }
+    return $false
+}
+
+function Stop-MissingAsset([string] $Name) {
+    $failure = [InvalidOperationException]::new("No compatible portable release for $Name.")
+    $failure.Data['MissingReleaseAsset'] = $true
+    throw $failure
+}
+
 function Get-PortableTool([string] $Root, [string] $Name, [string] $Repository,
                           [string] $AssetPattern, [string] $RelativeExe, [string] $VersionPattern) {
     $destination = Join-Path $Root $Name
@@ -402,8 +567,19 @@ function Get-PortableTool([string] $Root, [string] $Name, [string] $Repository,
     if ($NoInstall) { throw "$Name unavailable (-NoInstall)." }
     Step "Resolving portable $Name for Windows x64"
     $ProgressPreference = 'SilentlyContinue'
-    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/releases/latest" -UseBasicParsing -TimeoutSec 60 -Headers @{ 'User-Agent' = 'Windows-Build-Bootstrapper' }
+    try { $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/releases/latest" -UseBasicParsing -TimeoutSec 60 -Headers @{ 'User-Agent' = 'Windows-Build-Bootstrapper' } }
+    catch {
+        if ($Name -ne 'MinGit' -or -not (Test-ToolUnavailable $_.Exception)) { throw }
+        Write-Warning 'GitHub release API unavailable. Checking MinGit metadata from Scoop Main.'
+        $manifest = Invoke-RestMethod -Uri 'https://raw.githubusercontent.com/ScoopInstaller/Main/master/bucket/mingit.json' -UseBasicParsing -TimeoutSec 60
+        $entry = $manifest.architecture.'64bit'
+        if ($entry.url -cnotmatch '^https://github\.com/git-for-windows/git/releases/download/(v[0-9.]+windows\.[0-9]+)/(MinGit-[0-9.]+-64-bit\.zip)$') { throw 'Unexpected MinGit manifest URL.' }
+        $release = [pscustomobject]@{tag_name=$Matches[1];draft=$false;prerelease=$false;assets=@(
+            [pscustomobject]@{name=$Matches[2];browser_download_url=$entry.url;digest="sha256:$($entry.hash)"}
+        )}
+    }
     $assets = @($release.assets | Where-Object { $_.name -cmatch $AssetPattern })
+    if (-not $release.draft -and -not $release.prerelease -and $assets.Count -eq 0) { Stop-MissingAsset $Name }
     if ($release.draft -or $release.prerelease -or $assets.Count -ne 1) { throw "Expected one stable $Name x64 ZIP." }
     $asset = $assets[0]
     $tag = $release.tag_name
@@ -415,7 +591,7 @@ function Get-PortableTool([string] $Root, [string] $Name, [string] $Repository,
     $hash = $Matches[1]
     $downloads = Join-Path $Root 'downloads'
     Assert-PortableDirectory $downloads
-    $archive = Join-Path $downloads "$Name-$hash.zip"
+    $archive = Get-CompactCacheFile $downloads $hash '.zip' "$Name-"
     Assert-WindowsFilePath $archive
     [void][IO.Directory]::CreateDirectory($downloads)
     if (-not (Test-Path -LiteralPath $archive)) {
@@ -461,7 +637,14 @@ function Find-Git {
 function Ensure-Git([string] $Root) {
     $exe = Find-Git
     if (-not $exe) {
-        $exe = Get-PortableTool $Root 'MinGit' 'git-for-windows/git' '^MinGit-[0-9]+(?:\.[0-9]+)+-64-bit\.zip$' 'cmd/git.exe' '^git version \d+\.'
+        try { $exe = Get-PortableTool $Root 'MinGit' 'git-for-windows/git' '^MinGit-[0-9]+(?:\.[0-9]+)+-64-bit\.zip$' 'cmd/git.exe' '^git version \d+\.' }
+        catch {
+            if ($NoInstall -or -not (Test-ToolUnavailable $_.Exception)) { throw }
+            Write-Warning $_.Exception.Message
+            Install-FallbackPackage 'Git.Git'
+            $exe = Find-Git
+            if (-not $exe) { throw 'Git unavailable after WinGet installation.' }
+        }
     }
     # Expose Git to subprocesses only. The outer finally restores PATH.
     $env:Path = [IO.Path]::GetDirectoryName($exe) + [IO.Path]::PathSeparator + $env:Path
@@ -836,7 +1019,66 @@ function Download-Verified([string] $URL, [string] $Archive, [string] $SHA256) {
         Write-Host 'Flutter archive SHA-256 verified.' -ForegroundColor Green
     } finally { if ($partialOwned -and (Test-Path -LiteralPath $partial)) { Remove-Item -LiteralPath $partial -Force } }
 }
-function Expand-ToolZip([string] $Archive, [string] $Stage, [string] $RequiredRoot = '', [string] $FinalRoot = '') {
+# Legacy Windows PowerShell may reject long paths even with a modern OS.
+# Use Unicode file APIs only for validated, local entries inside our new SDK stage.
+function Initialize-NyrnaZipIO {
+    if ('NyrnaSdk.ZipIO' -as [type]) { return }
+    Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+namespace NyrnaSdk {
+    public static class ZipIO {
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+        static extern bool CreateDirectoryW(string path, IntPtr security);
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+        static extern uint GetFileAttributesW(string path);
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+        static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr sa, uint create, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+        static extern bool DeleteFileW(string path);
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+        static extern bool RemoveDirectoryW(string path);
+
+        public static void Write(string root, string file, Stream data, Stack<string> owned) {
+            if (root.Length < 3 || root[1] != ':' || root[2] != '\\' || !file.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Expected a local SDK entry");
+            string prefix = @"\\?\" + root;
+            string dest = @"\\?\" + file;
+            for (int i = prefix.Length; i < dest.Length; i++) {
+                if (dest[i] != '\\') continue;
+                string dir = dest.Substring(0,i);
+                if (CreateDirectoryW(dir,IntPtr.Zero)) owned.Push(dir + "\\");
+                else {
+                    int error = Marshal.GetLastWin32Error();
+                    if (error != 183) throw new Win32Exception(error,dir);
+                    if ((GetFileAttributesW(dir) & 0x410) != 0x10) throw new IOException("Unsafe directory: " + dir);
+                }
+            }
+            if (data == null) return;
+            using (SafeFileHandle h = CreateFileW(dest,0x40000000,0,IntPtr.Zero,1,128,IntPtr.Zero)) {
+                if (h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error(),dest);
+                owned.Push(dest);
+                using (FileStream output = new FileStream(h,FileAccess.Write)) data.CopyTo(output);
+            }
+        }
+        public static void Rollback(Stack<string> owned) {
+            while (owned.Count != 0) {
+                string key = owned.Pop();
+                bool ok = key.EndsWith("\\",StringComparison.Ordinal) ? RemoveDirectoryW(key.TrimEnd('\\')) : DeleteFileW(key);
+                if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error(),key);
+            }
+        }
+    }
+}
+'@
+}
+
+function Expand-ToolZip([string] $Archive, [string] $Stage, [string] $RequiredRoot = '', [string] $FinalRoot = '', [Collections.Generic.Stack[string]] $Owned = [Collections.Generic.Stack[string]]::new()) {
     $ProgressPreference = 'Continue'
     $activity = 'Extracting ' + [IO.Path]::GetFileName($Archive)
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -848,6 +1090,9 @@ function Expand-ToolZip([string] $Archive, [string] $Stage, [string] $RequiredRo
         $total = $zip.Entries.Count
         if (-not $total) { throw "Empty ZIP: $Archive" }
         $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $flutterKit = $RequiredRoot -ceq 'flutter'
+        $deep = [Collections.Generic.List[object]]::new()
+        $kept = [Collections.Generic.List[object]]::new($total)
         $paths = [Collections.Generic.List[string]]::new($total)
         $separator = [IO.Path]::DirectorySeparatorChar
         $prefix = [IO.Path]::GetFullPath($Stage) + $separator
@@ -867,18 +1112,36 @@ function Expand-ToolZip([string] $Archive, [string] $Stage, [string] $RequiredRo
                     (($entry.ExternalAttributes -shr 16) -band 0xF000) -eq 0xA000))) {
                 throw "Unsafe ZIP entry: $name"
             }
-            # Check the deeper tree before writing anything or trying either extractor.
-            if ($longestPrefix.Length + $name.Length -ge 248) {
-                Assert-WindowsFilePath ($longestPrefix + $name) -Directory:$directory
+            if ($flutterKit) {
+                # Reject traversal before stripping the SDK's single wrapper.
+                $name = $name.Substring(8)
+                if (-not $name) { continue }
+                if ($name -match '(^|/)\.{1,2}(/|$)|(^|/)[^/]{256,}(/|$)') { throw "Unsafe SDK entry: $name" }
             }
-            $path = [IO.Path]::GetFullPath($prefix + $name.Replace([char]'/',$separator))
+            # The root is canonical. Every component has been validated above.
+            $path = $prefix + $name.Replace([char]'/',$separator)
+            if (-not $flutterKit) { $path = [IO.Path]::GetFullPath($path) }
             if (-not $path.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -or
                 -not $seen.Add($path.TrimEnd($separator))) { throw "Unsafe or duplicate ZIP entry: $name" }
+            if ($longestPrefix.Length + $name.Length -ge 248) {
+                if ($flutterKit) {
+                    if ($longestPrefix.Length + $name.Length -gt 32760) { throw "SDK entry exceeds Windows extended path limit: $name" }
+                    $deep.Add([pscustomobject]@{Entry=$entry; Path=$path; Directory=$directory})
+                    continue
+                }
+                Assert-WindowsFilePath ($longestPrefix + $name) -Directory:$directory
+            }
+            $kept.Add($entry)
             $paths.Add($path)
         }
+        $total = $kept.Count
+        if (-not $total -and -not $deep.Count) { throw 'No usable entries in SDK archive.' }
+        $native = $deep.Count -and $env:OS -eq 'Windows_NT'
+        if ($native) { Initialize-NyrnaZipIO }
+        $selection = [pscustomobject]@{ Entries = $kept }
         New-Item -ItemType Directory -Path $Stage -ErrorAction Stop | Out-Null
         try {
-            Expand-ZipEntries $zip $paths $activity
+            Expand-ZipEntries $selection $paths $activity
         } catch {
             $cause = $_.Exception.GetBaseException()
             if ($cause -is [OperationCanceledException] -or $cause -is [Management.Automation.PipelineStoppedException] -or
@@ -889,21 +1152,62 @@ function Expand-ToolZip([string] $Archive, [string] $Stage, [string] $RequiredRo
             [IO.Directory]::Delete($Stage,$true)
             New-Item -ItemType Directory -Path $Stage -ErrorAction Stop | Out-Null
             Write-Progress -Id 31 -Activity $activity -Status 'Retrying with Expand-Archive' -PercentComplete -1
-            & {
-                $ProgressPreference = 'SilentlyContinue'
-                Expand-Archive -LiteralPath $Archive -DestinationPath $Stage -ErrorAction Stop
-            }
+            $retryZip = $null
+            try {
+                $inputZip = $Archive
+                if ($flutterKit) {
+                    # Mirror the exact selection for Expand-Archive, keeping the verified original intact.
+                    $candidate = $Stage + '.zip'
+                    $writer = [IO.File]::Open($candidate,'CreateNew','Write','None')
+                    $retryZip = $candidate
+                    try {
+                        $copy = [IO.Compression.ZipArchive]::new($writer,[IO.Compression.ZipArchiveMode]::Create,$true)
+                        try {
+                            foreach ($item in $kept) {
+                                $target = $copy.CreateEntry($item.FullName.Substring(8).Replace('\','/'),[IO.Compression.CompressionLevel]::NoCompression)
+                                $sourceStream = $item.Open()
+                                try {
+                                    $sink = $target.Open()
+                                    try { $sourceStream.CopyTo($sink) } finally { $sink.Dispose() }
+                                } finally { $sourceStream.Dispose() }
+                            }
+                        } finally { $copy.Dispose() }
+                    } finally { $writer.Dispose() }
+                    $inputZip = $retryZip
+                }
+                & {
+                    $ProgressPreference = 'SilentlyContinue'
+                    Expand-Archive -LiteralPath $inputZip -DestinationPath $Stage -ErrorAction Stop
+                }
+            } finally { if ($retryZip) { [IO.File]::Delete($retryZip) } }
             # Older module versions can skip entries. Check the complete retry.
             for ($i = 0; $i -lt $total; $i++) {
                 $path = $paths[$i]
                 if ($path.EndsWith([string]$separator)) {
                     [void][IO.Directory]::CreateDirectory($path)
-                } elseif (-not [IO.File]::Exists($path) -or [IO.FileInfo]::new($path).Length -ne $zip.Entries[$i].Length) {
+                } elseif (-not [IO.File]::Exists($path) -or [IO.FileInfo]::new($path).Length -ne $kept[$i].Length) {
                     throw "Incomplete Expand-Archive output: $path"
                 }
             }
         }
-        Write-Host ('Extracted {0:N0} entries in {1:N1} s.' -f $total,$clock.Elapsed.TotalSeconds)
+        if ($deep.Count) {
+            Write-Progress -Id 31 -Activity $activity -Status ('Writing {0:N0} long paths' -f $deep.Count) -PercentComplete -1
+            foreach ($item in $deep) {
+                if ($native) {
+                    $data = $null
+                    try {
+                        if (-not $item.Directory) { $data = $item.Entry.Open() }
+                        [NyrnaSdk.ZipIO]::Write($prefix,$item.Path,$data,$Owned)
+                    } finally { if ($null -ne $data) { $data.Dispose() } }
+                } elseif ($item.Directory) {
+                    [void][IO.Directory]::CreateDirectory($item.Path)
+                } else {
+                    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($item.Path))
+                    [IO.Compression.ZipFileExtensions]::ExtractToFile($item.Entry,$item.Path,$false)
+                }
+            }
+        }
+        Write-Host ('Extracted {0:N0} entries in {1:N1} s.' -f ($total + $deep.Count),$clock.Elapsed.TotalSeconds)
     } finally {
         if ($null -ne $zip) { $zip.Dispose() }
         $stream.Dispose()
@@ -935,10 +1239,10 @@ function Expand-ZipEntries($Zip, $Paths, [string] $Activity) {
     }
 }
 
-function Extract-VerifiedZip([string] $Archive, [string] $Destination, [string] $RequiredRoot = 'flutter', [string] $Label = 'Flutter SDK', [string] $FinalRoot = '') {
+function Extract-VerifiedZip([string] $Archive, [string] $Destination, [string] $RequiredRoot = 'flutter', [string] $Label = 'Flutter SDK', [string] $FinalRoot = '', [Collections.Generic.Stack[string]] $Owned = [Collections.Generic.Stack[string]]::new()) {
     Assert-SafeDirectory $Destination
     Write-Host "Extracting $Label to $Destination"
-    Expand-ToolZip $Archive $Destination $RequiredRoot -FinalRoot $FinalRoot
+    Expand-ToolZip $Archive $Destination $RequiredRoot -FinalRoot $FinalRoot -Owned $Owned
 }
 
 # The release catalog includes historical records with different schemas.
@@ -991,6 +1295,7 @@ function Ensure-Flutter($Requirements, [string] $CacheRoot) {
         foreach ($command in @(Get-Command flutter.bat -CommandType Application -All -ErrorAction SilentlyContinue)) { $candidates += (Split-Path -Parent (Split-Path -Parent $command.Source)) }
         if ($env:FLUTTER_ROOT) { $candidates += $env:FLUTTER_ROOT }
         $candidates += @(Join-Path $env:LOCALAPPDATA 'flutter'; Join-Path $env:USERPROFILE 'development\flutter'; 'C:\src\flutter'; 'C:\flutter')
+        $candidates += @(Get-ChildItem -LiteralPath $CacheRoot -Directory -Filter 'f*' | Where-Object { $_.Name -match '^f\d+\.\d+\.\d+$' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Sort-Object -Property @{Expression={[version]$_.Name.Substring(1)};Descending=$true} | ForEach-Object { $_.FullName; Join-Path $_.FullName 'flutter' })
         $candidates += @(Get-ChildItem -LiteralPath $CacheRoot -Directory -Filter 'flutter-*-windows-x64' | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Sort-Object -Property @{Expression={if ($_.Name -match '^flutter-(\d+\.\d+\.\d+)-windows-x64$') {[version]$Matches[1]} else {[version]'0.0'}};Descending=$true} | ForEach-Object { Join-Path $_.FullName 'flutter' })
     }
     foreach ($candidate in ($candidates | Select-Object -Unique)) {
@@ -1014,25 +1319,34 @@ function Ensure-Flutter($Requirements, [string] $CacheRoot) {
     Write-Host 'Selecting a compatible stable Windows x64 release...'
     $selected = Select-FlutterRelease $catalog $Requirements { param($Version,$Required) Test-FlutterSdkPins $Required -Release $Version }
     Write-Host "Selected Flutter $($selected.Version), Dart $($selected.DartVersion)."
-    $destination = Join-Path $CacheRoot "flutter-$($selected.Version)-windows-x64"
+    $destination = Join-Path $CacheRoot "f$($selected.Version)"
     if (Test-Path -LiteralPath $destination) { throw "Existing incompatible Flutter cache: $destination. Move it aside manually." }
     $downloads = Join-Path $CacheRoot 'downloads'; Ensure-Directory $downloads
     $legacy = [IO.Path]::Combine($downloads,([IO.Path]::GetFileNameWithoutExtension($selected.Archive) + '-' + $selected.SHA256 + '.zip'))
-    $archive = [IO.Path]::Combine($downloads,($selected.SHA256 + '.zip'))
+    $archive = Get-CompactCacheFile $downloads $selected.SHA256 '.zip'
     if ($legacy.Length -lt 260 -and [IO.File]::Exists($legacy)) { $archive = $legacy }
     Download-Verified $selected.URL $archive $selected.SHA256
-    $stage = New-StagingPath $CacheRoot '.flutter-'
+    $stage = New-StagingPath $CacheRoot '.f'
     if (Test-Path -LiteralPath $stage) { throw 'Unexpected SDK staging directory collision.' }
+    $ownedSdkPaths = [Collections.Generic.Stack[string]]::new()
     try {
-        Extract-VerifiedZip $archive $stage -FinalRoot $destination
+        Extract-VerifiedZip $archive $stage -FinalRoot $destination -Owned $ownedSdkPaths
         Write-Host 'Validating and initializing the extracted Flutter SDK...'
-        $info = Get-FlutterInfo (Join-Path $stage 'flutter') $Requirements
+        $info = Get-FlutterInfo $stage $Requirements
         if ($null -eq $info -or $info.Version -ne $selected.Version -or $info.DartVersion -ne $selected.DartVersion) { throw 'Extracted Flutter SDK does not match verified release metadata.' }
         Write-Host "Publishing verified Flutter SDK: $destination"
         [IO.Directory]::Move($stage,$destination)
-    } finally { if (Test-Path -LiteralPath $stage) { Remove-OwnedTree $stage } }
+        $ownedSdkPaths.Clear()
+    } finally {
+        if (Test-Path -LiteralPath $stage) {
+            try {
+                if ($ownedSdkPaths.Count) { [NyrnaSdk.ZipIO]::Rollback($ownedSdkPaths) }
+                Remove-OwnedTree $stage
+            } catch { Write-Warning "Could not clean SDK staging directory $stage. $($_.Exception.Message)" }
+        }
+    }
     Write-Host 'Checking the installed Flutter SDK...'
-    $info = Get-FlutterInfo (Join-Path $destination 'flutter') $Requirements
+    $info = Get-FlutterInfo $destination $Requirements
     if ($null -eq $info) { throw 'Flutter SDK is not usable after provisioning.' }
     return $info
 }
@@ -1053,10 +1367,155 @@ function Write-VsInstallerDiagnostics([datetime] $Started) {
         Write-Host 'Review the archive for personal information before sharing it.'
     } catch { Write-Warning "Unable to collect setup logs automatically: $($_.Exception.Message)" }
 }
-function Run-VsInstaller([string] $Exe, [string[]] $Arguments) {
+function Get-VcRuntimeVersion([string] $Arch) {
+    $view = if ($Arch -eq 'x86') { 'Registry32' } else { 'Registry64' }
+    $hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine',$view)
+    try {
+        $key = $hive.OpenSubKey("SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\$Arch")
+        if ($null -eq $key) { return }
+        try {
+            if ($key.GetValue('Installed',0) -eq 1) {
+                return [version]::new([int]$key.GetValue('Major'),[int]$key.GetValue('Minor'),[int]$key.GetValue('Bld'))
+            }
+        } finally { $key.Dispose() }
+    } finally { $hive.Dispose() }
+}
+
+function Test-MissingX86PowerShell {
+    return -not [IO.File]::Exists((Join-Path $env:SystemRoot 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe'))
+}
+
+function Get-SetupRuntimePlan($Manifest,[string[]] $Architectures) {
+    $id = 'Microsoft.VisualCpp.Redist.14.Latest'
+    $packages = @($Manifest.packages | Where-Object { $_.id -eq $id })
+    foreach ($arch in $Architectures) {
+        $items = @($packages | Where-Object { $_.chip -eq $arch })
+        if ($items.Count -ne 1 -or $items[0].version -notmatch '^14\.\d+\.\d+(?:\.\d+)?$') {
+            throw "Ambiguous Visual C++ runtime metadata for $arch."
+        }
+        $package = $items[0]
+        $version = [version]$package.version
+        $target = [version]::new($version.Major,$version.Minor,$version.Build)
+        $current = Get-VcRuntimeVersion $arch
+        Write-Host "VC++ $arch runtime: installed [$current], setup requires $target"
+        if ($current -and $current -ge $target) { continue }
+        $name = "VC_redist.$arch.exe"
+        $files = @($package.payloads | Where-Object { $_.fileName -ieq $name })
+        if ($files.Count -ne 1 -or $files[0].sha256 -notmatch '^[a-f0-9]{64}$') {
+            throw "Missing or ambiguous SHA-256 for $name in Visual Studio catalog."
+        }
+        $url = if ($files[0].PSObject.Properties['url']) { [string]$files[0].url } else { '' }
+        [pscustomobject]@{
+            Arch=$arch; Target=$target; Name=$name; Url=$url; Hash=$files[0].sha256
+            Relative="$id,version=$version,chip=$arch\$name"
+        }
+    }
+}
+
+function Get-SetupRuntimeFile($Package,[string] $Stage) {
+    $file = Join-Path $Stage $Package.Name
+    $cache = Join-Path $env:ProgramData 'Microsoft\VisualStudio\Packages'
+    $layout = Join-Path $Stage 'layout'
+    foreach ($dir in @($cache,$layout)) {
+        $source = Join-Path $dir $Package.Relative
+        if ([IO.File]::Exists($source)) {
+            Write-Host "Reusing $source"
+            [IO.File]::Copy($source,$file,$false)
+            break
+        }
+    }
+    if (-not [IO.File]::Exists($file)) {
+        if ($Package.Url -notmatch ('^https://download\.visualstudio\.microsoft\.com/download/pr/[-a-z0-9/]+/' + [regex]::Escape($Package.Name) + '$')) {
+            throw "No official download URL for $($Package.Name)."
+        }
+        Receive-DownloadFile -Uri $Package.Url -Path $file
+    }
+    if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $Package.Hash) { throw "Runtime SHA-256 mismatch: $file" }
+    $signature = Get-AuthenticodeSignature -LiteralPath $file
+    if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate -or
+        $signature.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') { throw "Invalid Microsoft signature for $file." }
+    return $file
+}
+
+function Install-SetupRuntime($Package,[string] $File) {
+    $arch = $Package.Arch
+    $current = Get-VcRuntimeVersion $arch
+    if ($current -and $current -ge $Package.Target) { return }
+    Write-Host "Installing Visual C++ $arch runtime $($Package.Target) directly."
+    $process = Start-Process -FilePath $File -ArgumentList '/install /passive /norestart' -WorkingDirectory (Split-Path -Parent $File) -Wait -PassThru
+    if ($process.ExitCode -in @(1641,3010)) { throw "Visual C++ $arch requires a restart. Restart Windows and rerun." }
+    if ($process.ExitCode -notin @(0,1638)) { throw "Visual C++ $arch setup failed ($($process.ExitCode))." }
+    $installed = Get-VcRuntimeVersion $arch
+    if (-not $installed -or $installed -lt $Package.Target) { throw "Visual C++ $arch failed post-install verification." }
+    Write-Host "Verified Visual C++ $arch runtime $installed."
+}
+
+function Get-SetupRuntimeArchitectures($Manifest,[string[]] $SetupArgs) {
+    # Walk required edges only. An unqualified runtime targets the x64 host.
+    $queue = [Collections.Generic.Queue[string]]::new()
+    for ($i=0; $i -lt $SetupArgs.Count-1; $i++) {
+        if ($SetupArgs[$i] -eq '--add') { $queue.Enqueue($SetupArgs[$i+1]) }
+    }
+    $seen = @{}
+    $index = @{}
+    $redist = 'Microsoft.VisualCpp.Redist.14.Latest'
+    foreach ($pkg in $Manifest.packages) {
+        $key = $pkg.id
+        if ($key -eq $redist) { $key += '/' + $pkg.chip }
+        if ($pkg.PSObject.Properties['dependencies']) { $index[$key] += @($pkg.dependencies) }
+    }
+    while ($queue.Count) {
+        $id = $queue.Dequeue()
+        if ($seen[$id]) { continue }
+        $seen[$id] = $true
+        foreach ($deps in $index[$id]) {
+            if ($null -eq $deps) { continue }
+            foreach ($entry in $deps.PSObject.Properties) {
+                $rule = $entry.Value
+                if ($null -ne $rule -and $rule.PSObject.Properties['type'] -and $rule.type -in @('Optional','Recommended')) { continue }
+                $next = $entry.Name
+                if ($next -eq $redist) {
+                    $chip = if ($null -ne $rule -and $rule.PSObject.Properties['chip']) { $rule.chip } else { 'x64' }
+                    $next += '/' + $chip
+                }
+                $queue.Enqueue($next)
+            }
+        }
+    }
+    foreach ($arch in 'x86','x64') { if ($seen["$redist/$arch"]) { $arch } }
+}
+
+function Initialize-VcRuntimes([string] $Bootstrapper,[string] $InstanceRoot,[string[]] $SetupArgs) {
+    if ($NoInstall -or $NoVisualStudioChanges -or -not (Test-MissingX86PowerShell)) { return }
+    Step 'Windows PowerShell x86 missing - checking Visual C++ runtimes before VS setup'
+    $stage = New-StagingPath ([IO.Path]::GetTempPath()) 'vc-'
+    New-Item -ItemType Directory -Path $stage -ErrorAction Stop | Out-Null
+    try {
+        if ($InstanceRoot) {
+            $manifest = Get-VsCatalog $InstanceRoot
+        } else {
+            # Ask the already authenticated bootstrapper to resolve its own channel.
+            # Layout mode downloads files only. Do not execute VCRedistInstall.ps1.
+            $layout = Join-Path $stage 'layout'
+            $argsText = '--layout "' + $layout + '" --add Microsoft.VisualStudio.Component.VC.Redist.14.Latest --lang en-US --passive --wait --norestart'
+            $proc = Start-Process -FilePath $Bootstrapper -ArgumentList $argsText -WorkingDirectory $stage -PassThru -Wait
+            if ($proc.ExitCode -ne 0) { throw "Visual Studio runtime layout failed ($($proc.ExitCode))." }
+            $manifest = [IO.File]::ReadAllText((Join-Path $layout 'Catalog.json')) | ConvertFrom-Json
+        }
+        $required = @(Get-SetupRuntimeArchitectures $manifest $SetupArgs)
+        if (-not $required.Count) { return }
+        $plan = @(Get-SetupRuntimePlan $manifest $required)
+        $files = @{}
+        foreach ($item in $plan) { $files[$item.Arch] = Get-SetupRuntimeFile $item $stage }
+        foreach ($item in $plan) { Install-SetupRuntime $item $files[$item.Arch] }
+    } finally { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+function Run-VsInstaller([string] $Exe, [string[]] $Arguments, [string] $InstanceRoot = '') {
     if ($NoInstall -or $NoVisualStudioChanges) { throw 'Visual Studio installation or modification is disabled.' }
     $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Visual Studio setup requires elevation. Rerun from an administrator console or install the listed components manually.' }
+    Initialize-VcRuntimes $Exe $InstanceRoot $Arguments
     Write-Host "> $Exe $($Arguments -join ' ')" -ForegroundColor DarkGray
     $started = Get-Date
     $process = Start-Process -FilePath $Exe -ArgumentList $Arguments -WorkingDirectory ([IO.Path]::GetTempPath()) -Wait -PassThru
@@ -1272,7 +1731,7 @@ function Ensure-ArchitectureDependencies([string] $Root, $Requirements) {
         foreach ($id in $newMissing) { Write-Host "  $id" }
         $arguments = @('modify','--installPath',('"' + $Root + '"'),'--passive','--norestart')
         foreach ($id in $newMissing) { $arguments += @('--add',$id) }
-        Run-VsInstaller $setup $arguments
+        Run-VsInstaller $setup $arguments -InstanceRoot $Root
         $requested += $newMissing
     }
     if (-not $candidate.Normal) { throw "Visual Studio instance still has incomplete registration: $Root. Check Visual Studio Installer; no forced repair was attempted." }
@@ -1342,7 +1801,7 @@ function Ensure-VisualStudio($Requirements) {
     # and makes the selected instance, SDK and toolset explicit in the private tree.
     # The generator and compiler are checked again after the build.
     if ($cmakeVersion -lt [version]'3.21') { throw 'This bootstrapper requires CMake 3.21 or newer for isolated toolchain-file selection.' }
-    $toolchainFile = Join-Path $workDir ('.bootstrapper-toolchain-' + [guid]::NewGuid().ToString('N') + '.cmake')
+    $toolchainFile = Join-Path $workDir ('.tc-' + [guid]::NewGuid().ToString('N').Substring(0,12) + '.cmake')
     $vsCmake = $vs.Root.Replace('\','/')
     $sdkCmake = $vs.Sdk.Root.Replace('\','/')
     if ($vsCmake -match '[;"$]' -or $sdkCmake -match '[;"$]') { throw 'Unsupported character in Visual Studio or SDK path.' }
@@ -1486,6 +1945,22 @@ function Find-InnoSetup([string] $CacheRoot) {
     return ($found | Sort-Object -Property @{Expression={$_.Version};Descending=$true},Path | Select-Object -First 1)
 }
 function Ensure-InnoSetup([string] $CacheRoot, [string] $Git) {
+    try { return Get-PortableInnoSetup $CacheRoot $Git }
+    catch {
+        if ($NoInstall -or -not (Test-ToolUnavailable $_.Exception)) { throw }
+        Write-Warning $_.Exception.Message
+        $winget = Ensure-WinGet
+        $listing = Capture $winget @('show','--id','JRSoftware.InnoSetup','--exact','--source','winget','--versions','--accept-source-agreements','--disable-interactivity')
+        $versions = @([regex]::Matches(($listing -join "`n"),'(?m)^\s*(6\.\d+(?:\.\d+){1,2})\s*$') | ForEach-Object { [version]$_.Groups[1].Value } | Sort-Object -Descending)
+        if (-not $versions.Count) { throw 'WinGet has no compatible Inno Setup 6 release.' }
+        Install-FallbackPackage 'JRSoftware.InnoSetup' ($versions[0].ToString())
+        $compiler = Find-InnoSetup $CacheRoot
+        if (-not $compiler) { throw 'Inno Setup unavailable after WinGet installation.' }
+        return $compiler
+    }
+}
+
+function Get-PortableInnoSetup([string] $CacheRoot, [string] $Git) {
     $ProgressPreference = 'SilentlyContinue'
     Step 'Checking Inno Setup compiler'
     $inno = Find-CachedInnoCompiler $CacheRoot
@@ -1498,7 +1973,7 @@ function Ensure-InnoSetup([string] $CacheRoot, [string] $Git) {
     $release = Select-InnoRelease $releases
     Write-Host "Selected stable Inno Setup $($release.Version)."
     $downloads = Join-Path $CacheRoot 'downloads'; Ensure-Directory $downloads
-    $installer = Join-Path $downloads ($release.SHA256 + '-' + $release.Name)
+    $installer = Get-CompactCacheFile $downloads $release.SHA256 ("-" + $release.Name)
     Save-InnoDownload $release.URL $installer $release.SHA256
     # The author publishes this console ZIP in the repository, not a release asset.
     # Verify the exact Git blob advertised by the official contents endpoint before extracting.
@@ -1508,7 +1983,7 @@ function Ensure-InnoSetup([string] $CacheRoot, [string] $Git) {
     $blob = [string](Get-Property $entries[0] 'sha')
     $url = [string](Get-Property $entries[0] 'download_url')
     if ($blob -notmatch '^[a-f0-9]{40}$') { throw 'Invalid innounp Git blob identity.' }
-    $archive = Join-Path $downloads ('innounp-2-' + $blob + '.zip')
+    $archive = Get-CompactCacheFile $downloads $blob '.zip' 'innounp-2-'
     Save-InnoDownload $url $archive $blob $Git
     $stage = New-StagingPath $CacheRoot '.inno-'
     $final = Join-Path $CacheRoot ('inno-setup-' + $release.Version + '-' + $release.SHA256.Substring(0,16))
@@ -1687,7 +2162,11 @@ try {
     Assert-SafeDirectory $pubCache
     if ((Test-Within $pubCache $source) -or (Test-Within $pubCache $dist)) { throw 'PUB_CACHE must not be inside the original source or distribution directory.' }
     Step 'Build configuration'
+    if (-not ($NoInstall -or $NoVisualStudioChanges) -and (Test-MissingX86PowerShell)) {
+        Write-Host 'VC++ runtimes : Before VS setup, update missing or outdated x86/x64 runtimes system-wide (PowerShell x86 absent).'
+    }
     Write-Host "Source:       $source`nToolchain:    $base`nPub cache:    $pubCache`nDistribution: $dist`nTarget:       $script:SelectedTarget`nUpdate:       $UpdateSource`nNoInstall:    $NoInstall"
+    if (-not $NoInstall) { Write-Host 'Fallback    : Install missing tools via WinGet if portable sources are unavailable (includes WinGet setup if needed).' }
     $stageParent = $dist
     if ($checkoutOutput) {
         $stageParent = $layout.History

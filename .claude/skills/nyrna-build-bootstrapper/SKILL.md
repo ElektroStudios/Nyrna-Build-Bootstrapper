@@ -29,3 +29,15 @@ Use this skill for every repository task. Read the mandatory references in full 
 4. Review the selected Flutter SDK, physical VS/MSVC/CMake/SDK inventory, actual Flutter discovery order, scoped CMake configuration, lockfile restore, build generation, app-local runtime and packaging as a single pipeline. Never silence failures to obtain superficial success.
 5. Test relevant positive and negative cases, including multiple VS instances and cleanup of junctions. Use isolated Windows environments for installer and build tests. Report exact test evidence and limits.
 6. Update documentation and skills if contracts change; synchronize both copies and deliver only the requested changes. Do not modify Git history or remote state.
+
+## Dependency recovery
+
+Public file transfers can switch from `curl.exe` to foreground BITS and then `Invoke-WebRequest` on recoverable network or HTTP errors. Cancellation and failed integrity checks do not authorize installation.
+
+Reuse working Git or cached MinGit first. If the GitHub API is unavailable, read MinGit metadata from Scoop Main and verify the official GitHub archive. If portable acquisition is unavailable, install Git for Windows via WinGet.
+
+Only Installer and Both need Inno Setup. If portable acquisition is unavailable, select the latest compatible 6.x version offered by WinGet and validate the compiler.
+
+When a package requires WinGet, the script checks the client, tries to register App Installer, then uses `Microsoft.WinGet.Client` to install or repair WinGet and verifies it again. This may install the NuGet provider and the module from PowerShell Gallery for the current user. `-NoInstall` blocks these changes. Windows policies or missing AppX components can prevent setup.
+
+Run `tests/Test-Fallbacks.ps1` offline and test setup on a disposable Windows VM.

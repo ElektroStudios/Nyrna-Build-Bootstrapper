@@ -75,6 +75,51 @@ try {
     if ([IO.File]::Exists("$retry/partial") -or [IO.File]::ReadAllText("$retry/nested/f100.txt") -ne 'nested/f100.txt') {
         throw 'Retry failed to isolate files'
     }
+    & {
+
+# Reproduce the 268-character SDK entry without a Windows drive mapping.
+$entry = 'flutter/dev/integration_tests/android_engine_test/android/app/src/main/kotlin/com/example/native_driver_test/fixtures/BlueOrangeGradientSurfaceViewPlatformViewFactory.kt'
+$physical = 'C:\Nueva___carpeta(2)\Nyrna-Build-Bootstrapper\src\nyrna-toolchain'
+$basePath = Join-Path ([IO.Path]::GetTempPath()) ('test(2)-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+if ($basePath.Length -lt $physical.Length) { $basePath += 'x' * ($physical.Length - $basePath.Length) }
+[void][IO.Directory]::CreateDirectory($basePath)
+try {
+    $selected = [pscustomobject]@{Version='3.41.1'}
+    $CacheRoot = $basePath
+    $assignments = (Get-Command Ensure-Flutter).ScriptBlock.Ast.FindAll({param($node)
+        $node -is [Management.Automation.Language.AssignmentStatementAst] -and
+        $node.Left.Extent.Text -in @('$destination','$stage')
+    },$true)
+    if ($assignments.Count -ne 2) { throw 'Unexpected Flutter provisioning structure' }
+    foreach ($assignment in $assignments) { . ([scriptblock]::Create($assignment.Extent.Text)) }
+    $relative = $entry.Substring(8)
+    $long = 'flutter/engine/' + ('folder/' * 33) + 'golden.png'
+    $archive = Join-Path $basePath 'flutter.zip'
+    New-TestZip $archive @($entry,$long,'flutter/bin/flutter.bat')
+    $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+    $legacy = Join-Path $CacheRoot "$digest.zip"
+    [IO.File]::Move($archive,$legacy)
+    $archive = Get-CompactCacheFile $CacheRoot $digest '.zip'
+    function Receive-DownloadFile { throw 'Unexpected Flutter download' }
+    Download-Verified 'https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.41.1-stable.zip' $archive $digest
+    foreach ($retry in @($false,$true)) {
+        & {
+            if ($retry) { function Expand-ZipEntries { throw [NotSupportedException]::new('Test fallback') } }
+            $owned = [Collections.Generic.Stack[string]]::new()
+            try {
+                Extract-VerifiedZip $archive $stage -FinalRoot $destination -Owned $owned
+                if ($env:OS -eq 'Windows_NT') {
+                    if (-not $owned.Count) { throw 'Expected native extended writes' }
+                } elseif ([IO.File]::ReadAllText((Join-Path $stage $long.Substring(8))) -cne $long) { throw 'Deep entry lost' }
+            } finally { if ($owned.Count) { [NyrnaSdk.ZipIO]::Rollback($owned) } }
+            [IO.Directory]::Move($stage,$destination)
+            if (-not [IO.File]::Exists((Join-Path $destination $relative))) { throw 'Flutter entry lost' }
+            [IO.Directory]::Delete($destination,$true)
+        }
+    }
+    Write-Host 'PASS: full Flutter layout, long entries and fallback'
+} finally { [IO.Directory]::Delete($basePath,$true) }
+    }
     function Expand-Archive { throw 'Unexpected retry' }
     function Expand-ZipEntries { throw [OperationCanceledException]::new('Cancelled') }
     Assert-Rejected { Expand-ToolZip $valid "$root/cancel" } 'Cancelled'

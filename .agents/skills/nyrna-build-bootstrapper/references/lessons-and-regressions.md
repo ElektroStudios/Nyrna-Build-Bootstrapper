@@ -32,7 +32,7 @@ A separate clean VM restored all locked dependencies but failed during Dart nati
 
 ### Portable Inno Setup provisioning and compiler identity
 
-The maintainer requires portable acquisition rather than system installation. A clean Windows VM downloaded and verified both official archives, then innounp extracted the compiler and support files. A metadata-based compiler precheck rejected the extracted compiler before invoking it. Inno archive-format versions and PE string resources are not authoritative release identifiers. Use the disposable compiler probe and actual engine banner specified in [Toolchain resolution](toolchain-resolution.md), compare against the selected release and report precise failures. Do not weaken the probe or add an installation fallback.
+Prefer portable acquisition before system installation. A clean Windows VM downloaded and verified both official archives, then innounp extracted the compiler and support files. A metadata-based compiler precheck rejected the extracted compiler before invoking it. Inno archive-format versions and PE string resources are not authoritative release identifiers. Use the disposable compiler probe and actual engine banner specified in [Toolchain resolution](toolchain-resolution.md), compare against the selected release and report precise failures. Apply the same probe after installation.
 
 ## Observed validation and future regression work
 
@@ -40,6 +40,10 @@ Development testing on Windows 10 x64 included prepared environments and clean v
 
 ## Windows path regression checks
 
-Check Flutter ZIP entries against both extraction and installation paths. Shorten new Flutter archive names and Inno Setup cache directories while retaining full SHA-256 verification and support for existing caches. Keep the script, checkout, output, toolchain, Flutter SDK and Pub cache paths free of whitespace for Dart native hooks. Use a short `-BaseDir` for deeply nested SDK files. Exercise `tests/Test-Layout.ps1` at the 259/260 file and 247/248 directory boundaries. Keep staging under the selected parent and preserve the complete random GUID in its compact representation.
+Check Flutter ZIP entries against both extraction and installation paths. Shorten new Flutter archive names and Inno Setup cache directories while retaining full SHA-256 verification and support for existing caches. Keep the script, checkout, output, toolchain, Flutter SDK and Pub cache paths free of whitespace for Dart native hooks. Use a short `-BaseDir` for deeply nested SDK files. Exercise `tests/Test-Layout.ps1` at the 259/260 file and 247/248 directory boundaries. Keep staging under the selected parent and use a 12-digit random hexadecimal suffix with collision checks.
 
 Run `tests/Test-Extraction.ps1` and reject excessive paths before writing any entry. Never retry a path violation with `Expand-Archive`.
+
+## Compact paths and cache reuse
+
+New cache names for Flutter, MinGit and Inno Setup downloads use 16 hexadecimal digits of the digest. The bootstrapper checks the full digest and can reuse existing files with longer names. Run `tests/Test-Layout.ps1` for legacy cache reuse and path limits. New Flutter SDKs use `f<version>/bin` directly. Earlier SDK layouts and verified archives are still recognized. Deep entries use the Windows Unicode file APIs with the `\\?\` prefix during extraction. All SDK files are kept. PowerShell must permit Add-Type when these APIs are needed. External build tools may still impose their own limits.

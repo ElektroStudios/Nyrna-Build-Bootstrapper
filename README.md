@@ -10,6 +10,16 @@ You can download and run the script on its own: it automatically clones the offi
 
 It complements the official build commands in [`BUILDING.md`](https://github.com/Merrit/nyrna/blob/main/BUILDING.md), the Windows [CI workflow](https://github.com/Merrit/nyrna/blob/main/.github/workflows/build-windows.yml), and the upstream [Inno Setup configuration](https://github.com/Merrit/nyrna/blob/main/packaging/windows/inno_setup.iss). It builds locally without invoking the upstream release publisher or Microsoft Store packaging.
 
+## Dependency recovery
+
+Public file transfers can switch from `curl.exe` to foreground BITS and then `Invoke-WebRequest` on recoverable network or HTTP errors. Cancellation and failed integrity checks do not authorize installation.
+
+Reuse working Git or cached MinGit first. If the GitHub API is unavailable, read MinGit metadata from Scoop Main and verify the official GitHub archive. If portable acquisition is unavailable, install Git for Windows via WinGet.
+
+Only Installer and Both need Inno Setup. If portable acquisition is unavailable, select the latest compatible 6.x version offered by WinGet and validate the compiler.
+
+When a package requires WinGet, the script checks the client, tries to register App Installer, then uses `Microsoft.WinGet.Client` to install or repair WinGet and verifies it again. This may install the NuGet provider and the module from PowerShell Gallery for the current user. `-NoInstall` blocks these changes. Windows policies or missing AppX components can prevent setup.
+
 ## Motivation
 
 I wanted to build Nyrna from the latest commits without having to wait for another official release or remember the environment setup and packaging commands every time.
@@ -142,17 +152,21 @@ Flutter downloads still reject redirects and require the published SHA-256. Buil
 - Internet access for the initial source checkout, missing prerequisites and uncached packages/engine artifacts. Visual Studio installation or modification requires elevation; reuse of an already complete installation does not inherently require it.
 - Sufficient free disk space for the Flutter SDK, Dart package cache, source snapshot and compiled artifacts.
 
-Git and Visual Studio do not need to be installed beforehand. Flutter and missing Inno Setup compiler files are acquired in the selected toolchain cache; Inno Setup is never installed by the bootstrapper. No separate installation of PowerShell 7 or Dart is required. Flutter Windows desktop support must be enabled; it is enabled by default in current Flutter releases. If manually disabled in an existing SDK, enable it explicitly with `flutter config --enable-windows-desktop` before retrying.
+Git and Visual Studio do not need to be installed beforehand. Flutter and missing Inno Setup compiler files are acquired in the selected toolchain cache; WinGet is a last resort for Inno Setup 6. No separate installation of PowerShell 7 or Dart is required. Flutter Windows desktop support must be enabled; it is enabled by default in current Flutter releases. If manually disabled in an existing SDK, enable it explicitly with `flutter config --enable-windows-desktop` before retrying.
 
 ## Usage
 
 ### Portable dependencies
 
-The first MinGit download uses the latest stable x64 ZIP and its SHA-256 from the official GitHub release. Later runs use the local executable without a release lookup. `-NoInstall` allows existing tools only. The bootstrapper does not require WinGet.
+The first MinGit download uses the latest stable x64 ZIP and verifies its SHA-256 using the official GitHub release or Scoop Main metadata. Later runs use the local executable without a release lookup. `-NoInstall` allows existing tools only. Portable acquisition does not require WinGet.
 
 ### Windows path length
 
-Keep the script, checkout, output, toolchain, Flutter SDK and Pub cache paths free of whitespace for Dart native hooks. Use a short `-BaseDir` for deeply nested SDK files. Temporary folders use compact identifiers. Checked paths must stay below 260 characters for files and 248 for directories. External tools can create additional files.
+New cache names for Flutter, MinGit and Inno Setup downloads use 16 hexadecimal digits of the digest. The bootstrapper checks the full digest and can reuse existing files with longer names.
+
+New Flutter SDKs use `f<version>/bin` directly. Earlier SDK layouts and verified archives are still recognized. Deep entries use the Windows Unicode file APIs with the `\\?\` prefix during extraction. All SDK files are kept. PowerShell must permit Add-Type when these APIs are needed. External build tools may still impose their own limits.
+
+Keep the script, checkout, output, toolchain, Flutter SDK and Pub cache paths free of whitespace for Dart native hooks. Use a short `-BaseDir` for deeply nested SDK files. Temporary folders use compact identifiers. Keep ordinary build paths below 260 characters for files and 248 for directories. External tools can create additional files.
 
 ### Checkout packages and ZIP extraction
 
@@ -192,7 +206,7 @@ Nyrna-Build-Bootstrapper/src/
 │   └── windows/
 ├── nyrna-toolchain/
 │   ├── downloads/
-│   ├── flutter-<version>-windows-x64/ (if downloaded)
+│   ├── f<version>/ (new downloads)
 │   ├── inno-setup-<version>-<sha256-prefix>/ (if extracted)
 │   └── pub-cache/
 └── nyrna-build/
@@ -210,7 +224,7 @@ Standalone defaults keep the cache and distribution beside the source. **No auto
 
 ### Portable Inno Setup compiler
 
-Installer/Both only: the bootstrapper first checks its cached Inno Setup 6 compiler, then an existing compatible compiler on the machine. If neither exists, it selects a stable 6.x compiler installer dynamically from the [official release catalog](https://github.com/jrsoftware/issrc/releases), checks its SHA-256 digest, and downloads the official `innounp-2.zip` from the linked author repository after resolving and verifying its Git blob identity. It extracts the `{app}` payload into a private staging directory without executing the installer, checks the compiler and support files and performs a disposable test compile with a small payload. The actual `Compiler engine version:` banner must match the selected release (not the installer archive format or executable version-resource strings). Cached and existing compilers also undergo the probe; missing or invalid files and compiler failures have explicit diagnostics. Only a validated compiler is published in the selected toolchain cache. Future runs reuse it. No Inno Setup installer, registry registration or WinGet installation is performed; the unpacker is also portable. `-NoInstall` prevents acquiring missing compiler files. The compiler is selected within the supported stable 6.x family without fixing an exact tool version. Unavailable metadata, extraction or compiler errors stop the build rather than trigger an installation fallback.
+Installer/Both only: the bootstrapper first checks its cached Inno Setup 6 compiler, then an existing compatible compiler on the machine. If neither exists, it selects a stable 6.x compiler installer dynamically from the [official release catalog](https://github.com/jrsoftware/issrc/releases), checks its SHA-256 digest, and downloads the official `innounp-2.zip` from the linked author repository after resolving and verifying its Git blob identity. It extracts the `{app}` payload into a private staging directory without executing the installer, checks the compiler and support files and performs a disposable test compile with a small payload. The actual `Compiler engine version:` banner must match the selected release (not the installer archive format or executable version-resource strings). Cached and existing compilers also undergo the probe; missing or invalid files and compiler failures have explicit diagnostics. Only a validated compiler is published in the selected toolchain cache. Future runs reuse it. The portable path does not run the installer. The unpacker stays portable. `-NoInstall` prevents acquiring missing compiler files. The compiler is selected within the supported stable 6.x family without fixing an exact tool version. Only availability errors permit installation. Reject invalid metadata or compiler output.
 
 Temporary snapshots and staging directories are normally removed after the build. Lock files may remain in the cache and the per-user bootstrapper lock directory; they are not indicators that a process is still running.
 
@@ -292,6 +306,7 @@ These files are for contributors and AI agents only. They are not required to ru
 - **Native library:** Upstream includes the precompiled `assets/lib/windows/NativeLibrary.dll`; this workflow copies the asset as upstream specifies and does not rebuild it independently. The resulting application is a complete multi-file Flutter distribution, not a standalone executable.
 - **Source snapshots:** Reparse points in copied source inputs are rejected. Generated directories are omitted even if a developer placed custom files in them. A snapshot is not an atomic filesystem transaction; keep the original checkout unchanged during acquisition. Relative local dependencies outside the source snapshot are not part of the current upstream layout and are unsupported.
 - **Redistribution:** The bootstrapper produces unsigned local builds, not official signed releases. Runtime DLLs are taken from the Visual Studio redistributable directories; applicable Microsoft and upstream redistribution terms must be respected.
+- **Visual Studio setup without PowerShell x86**. When Windows PowerShell x86 is missing, the bootstrapper checks the required Visual C++ redistributables before an authorized Visual Studio installation or modification. It reads the selected instance's catalog. For a new installation, the signed Build Tools bootstrapper downloads a temporary runtime layout for its channel. This can transfer files even when the installed versions are sufficient. The selected components determine the runtime architectures. The x64 package can require x86 as a dependency. Each installed version is checked separately. Only missing or older runtimes are installed system-wide, using the Visual Studio cache or a verified Microsoft download. The script checks SHA-256, Microsoft Authenticode and the installed version. Both `-NoInstall` and `-NoVisualStudioChanges` disable this workaround. Other missing Windows components can still prevent setup. This is independent of the app-local runtime DLLs bundled with Nyrna.
 - **Windows support:** Stripped-down Windows or Windows Server Core installations may not provide desktop components or Flutter tooling. Package installation can require network access, sufficient permissions and restart. `-NoInstall` is not a network sandbox.
 
 Further testing and contributions are welcome.

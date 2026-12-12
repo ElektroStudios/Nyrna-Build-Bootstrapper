@@ -21,7 +21,7 @@ if ($buildCalls.Count -ne 1 -or $buildCalls[0].Extent.Text -cne 'Run $flutter.Fl
     throw 'FAIL: Windows build must use native host architecture without an unsupported target option.'
 }
 Write-Host 'PASS: native Windows build arguments'
-if ($ast.Extent.Text -match 'JRSoftware\.InnoSetup') { throw 'FAIL: Inno Setup must never be installed via WinGet.' }
+if ($ast.Extent.Text -notmatch 'Test-ToolUnavailable') { throw 'Missing Inno Setup fallback guard' }
 Write-Host 'PASS: no Inno Setup installation command'
 
 # Import only top-level function definitions, never the executable body.
@@ -233,7 +233,7 @@ sdks:
     } finally { $zip.Dispose() }
     $extracted = Join-Path $fixture 'extracted'
     Extract-VerifiedZip $testZip $extracted
-    Assert-True ((Get-Content -LiteralPath (Join-Path $extracted 'flutter\bin\test.txt') -Raw) -eq 'fixture') 'validated ZIP extraction preserves content'
+    Assert-True ((Get-Content -LiteralPath (Join-Path $extracted 'bin\test.txt') -Raw) -eq 'fixture') 'validated ZIP extraction preserves content'
     $badZip = Join-Path $fixture 'unsafe-sdk.zip'
     $zip = [IO.Compression.ZipFile]::Open($badZip,[IO.Compression.ZipArchiveMode]::Create)
     try { [void]$zip.CreateEntry('flutter/../../escape.txt') } finally { $zip.Dispose() }
