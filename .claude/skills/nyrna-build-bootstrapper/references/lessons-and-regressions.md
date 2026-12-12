@@ -37,3 +37,9 @@ The maintainer requires portable acquisition rather than system installation. A 
 ## Observed validation and future regression work
 
 Development testing on Windows 10 x64 included prepared environments and clean virtual machines, prerequisite provisioning, dynamic SDK selection, exact Git recovery, locked dependency restoration, source generation, successful native compilation, portable ZIP and Windows installer generation, and portable Inno Setup payload extraction. Preserve these established results as historical evidence. For subsequent changes, use the affected cases in [Testing and verification](testing-and-verification.md), record actual outcomes and distinguish compilation, packaging and runtime behavior. Previous successful runs are not a substitute for regression testing modified code.
+
+## Windows path regression checks
+
+Check Flutter ZIP entries against both extraction and installation paths. Shorten new Flutter archive names and Inno Setup cache directories while retaining full SHA-256 verification and support for existing caches. Keep the script, checkout, output, toolchain, Flutter SDK and Pub cache paths free of whitespace for Dart native hooks. Use a short `-BaseDir` for deeply nested SDK files. Exercise `tests/Test-Layout.ps1` at the 259/260 file and 247/248 directory boundaries. Keep staging under the selected parent and preserve the complete random GUID in its compact representation.
+
+Run `tests/Test-Extraction.ps1` and reject excessive paths before writing any entry. Never retry a path violation with `Expand-Archive`.

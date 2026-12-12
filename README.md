@@ -147,6 +147,10 @@ Git and Visual Studio do not need to be installed beforehand. Flutter and missin
 
 ## Usage
 
+### Windows path length
+
+Keep the script, checkout, output, toolchain, Flutter SDK and Pub cache paths free of whitespace for Dart native hooks. Use a short `-BaseDir` for deeply nested SDK files. Temporary folders use compact identifiers. Checked paths must stay below 260 characters for files and 248 for directories. External tools can create additional files.
+
 ### Checkout packages and ZIP extraction
 
 Existing checkouts receive validated packages in `output/`. The build runs in an isolated snapshot that excludes previous packages.
@@ -186,7 +190,7 @@ Nyrna-Build-Bootstrapper/src/
 ├── nyrna-toolchain/
 │   ├── downloads/
 │   ├── flutter-<version>-windows-x64/ (if downloaded)
-│   ├── inno-setup-<version>-<sha256>/ (if extracted)
+│   ├── inno-setup-<version>-<sha256-prefix>/ (if extracted)
 │   └── pub-cache/
 └── nyrna-build/
     └── <version>-Both-yyyy-MM-dd_HH-mm-ss-fff/
