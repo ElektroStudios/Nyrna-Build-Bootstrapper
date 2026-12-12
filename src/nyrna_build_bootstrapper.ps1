@@ -23,7 +23,8 @@
     Existing checkout default: output/.
 .PARAMETER BaseDir
     Reusable toolchain/cache directory; defaults to nyrna-toolchain beside the source.
-    Project paths must not contain whitespace; no automatic relocation.
+    Use a path without whitespace or parentheses. A parenthesized default path
+    offers an isolated Dart workspace with explicit interactive approval.
 .PARAMETER FlutterDir
     Explicit Flutter SDK root containing bin\flutter.bat and bin\dart.bat.
 .PARAMETER FlutterVersion
@@ -77,6 +78,7 @@ foreach ($name in @('Path','GIT_OPTIONAL_LOCKS','PUB_CACHE','FLUTTER_SUPPRESS_AN
     $originalEnvironment[$name] = [Environment]::GetEnvironmentVariable($name,'Process')
 }
 $cacheLock = $null
+$dartLock = $null
 $sourceLock = $null
 $workDir = ''
 $cloneStage = ''
@@ -685,9 +687,10 @@ function Select-Target {
     $choice = Read-MenuChoice 'Select an option [0-4]' ([string[]](0..4))
     return @('','Portable','Installer','Both','Unpacked')[[int]$choice]
 }
-function Confirm-Build {
+function Confirm-Build([bool] $SeparateDart = $false) {
     if ($AssumeYes) { return $true }
     if ([Console]::IsInputRedirected) { throw 'Specify -Target and -AssumeYes for noninteractive input.' }
+    if ($SeparateDart) { return ((Read-MenuChoice 'Use the separate Dart workspace shown above and continue? [Y/N]' @('Y','N')) -ieq 'Y') }
     return ((Read-MenuChoice 'Continue? [Y/N]' @('Y','N')) -ieq 'Y')
 }
 
@@ -976,13 +979,48 @@ function Test-PeX64([string] $Path, [switch] $AllowX86) {
         return ($machine -eq 0x8664 -or ($AllowX86 -and $machine -eq 0x014C))
     } finally { $reader.Dispose() }
 }
-function Get-FlutterInfo([string] $Root, $Requirements) {
+function Assert-DartPath([string] $Path, [string] $Label) {
+    Assert-BuildPathWhitespaceFree $Path $Label
+    if ($Path -match '[()]') {
+        throw "$Label contains parentheses: $Path. Dart native hooks can truncate this path. Select a directory without spaces or parentheses."
+    }
+}
+
+function Resolve-DartWorkspace([string] $Base, [string] $LocalRoot, [bool] $Explicit, [bool] $Unattended) {
+    if ($Base -notmatch '[()]') { return $Base }
+    if ($Explicit -or $Unattended -or -not $LocalRoot -or $LocalRoot -match '[\s()]') {
+        throw "Dart hooks cannot use $Base. Specify -BaseDir with a local path without spaces or parentheses."
+    }
+    # Isolate each toolchain without changing any existing user directories.
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $key = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Base.ToUpperInvariant()))).Replace('-','').Substring(0,16)
+    } finally { $sha.Dispose() }
+    return (Join-Path $LocalRoot "Nyrna\$key")
+}
+
+function Read-FlutterMachineVersion([string] $Launcher) {
+    $previous = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $lines = @(& $Launcher --version --machine 2>&1)
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $previous }
+    $details = ($lines | ForEach-Object { $_.ToString() }) -join "`n"
+    if ($code -ne 0) { throw "Flutter startup failed (exit $code): $Launcher --version --machine`n$details" }
+    $stdout = @($lines | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] })
+    $text = ($stdout -join "`n").Trim()
+    if (-not $text) { throw "Flutter returned no machine version: $Launcher`n$details" }
+    return $text
+}
+
+function Get-FlutterInfo([string] $Root, $Requirements, [switch] $Required) {
     $flutter = Join-Path $Root 'bin\flutter.bat'; $dart = Join-Path $Root 'bin\dart.bat'
     if (-not (Test-Path -LiteralPath $flutter -PathType Leaf) -or -not (Test-Path -LiteralPath $dart -PathType Leaf)) { return }
     # Do not initialize a missing embedded SDK during discovery (especially -NoInstall).
     if (-not (Test-PeX64 (Join-Path $Root 'bin\cache\dart-sdk\bin\dart.exe'))) { return }
     try {
-        $raw = Capture $flutter @('--version','--machine')
+        $raw = Read-FlutterMachineVersion $flutter
         if (-not $raw.StartsWith('{')) {
             $raw = Get-UniqueValue $raw '(?s)(?<value>\{\s*"frameworkVersion".*\})\s*$' 'Flutter machine-version JSON'
         }
@@ -994,7 +1032,7 @@ function Get-FlutterInfo([string] $Root, $Requirements) {
             return
         }
         return [pscustomobject]@{ Root=$Root; Flutter=$flutter; Dart=$dart; Version=$fv; DartVersion=$dv }
-    } catch { Write-Warning "Flutter probe failed at ${Root}: $($_.Exception.Message)" }
+    } catch { if ($Required) { throw }; Write-Warning "Flutter probe failed at ${Root}: $($_.Exception.Message)" }
 }
 function Download-Verified([string] $URL, [string] $Archive, [string] $SHA256) {
     if ($SHA256 -notmatch '^[0-9a-fA-F]{64}$' -or $URL -notmatch '^https://storage\.googleapis\.com/flutter_infra_release/releases/stable/windows/') { throw 'Invalid official Flutter archive metadata.' }
@@ -1286,7 +1324,8 @@ function Select-FlutterRelease($Catalog, $Requirements, [scriptblock] $CheckPins
     }
     throw 'No official stable x64 Flutter release matches the locked SDK package pins. Review the upstream lockfile or choose an explicitly compatible SDK; no dependencies were upgraded.'
 }
-function Ensure-Flutter($Requirements, [string] $CacheRoot) {
+function Ensure-Flutter($Requirements, [string] $CacheRoot, [string] $ArchiveRoot = $CacheRoot) {
+    Assert-DartPath $CacheRoot 'Flutter cache'
     $ProgressPreference = 'SilentlyContinue'
     Step 'Checking Flutter SDK installations'
     $candidates = @()
@@ -1301,14 +1340,15 @@ function Ensure-Flutter($Requirements, [string] $CacheRoot) {
     foreach ($candidate in ($candidates | Select-Object -Unique)) {
         if (-not $candidate -or -not (Test-Path -LiteralPath $candidate -PathType Container)) { continue }
         $candidate = Get-FullPath $candidate
-        if (Test-BuildPathWhitespace $candidate) {
-            Write-Host "Skipping Flutter SDK with whitespace in its path: $candidate" -ForegroundColor Yellow
+        if ($candidate -match '[\s()]') {
+            Write-Host "Skipping Flutter SDK with whitespace or parentheses in its path: $candidate" -ForegroundColor Yellow
             continue
         }
         Assert-SafeDirectory $candidate
         if ((Test-Within $candidate $source) -or (Test-Within $candidate $dist)) { throw 'Flutter SDK must be outside source and distribution directories.' }
+
         Write-Host "Probing Flutter SDK: $candidate"
-        $info = Get-FlutterInfo $candidate $Requirements
+        $info = Get-FlutterInfo $candidate $Requirements -Required:([bool]$FlutterDir)
         if ($null -ne $info) { Write-Host 'Reusing compatible Flutter SDK.' -ForegroundColor Green; return $info }
     }
     if ($FlutterDir) { throw "The selected Flutter SDK is missing or incompatible: $FlutterDir" }
@@ -1321,7 +1361,7 @@ function Ensure-Flutter($Requirements, [string] $CacheRoot) {
     Write-Host "Selected Flutter $($selected.Version), Dart $($selected.DartVersion)."
     $destination = Join-Path $CacheRoot "f$($selected.Version)"
     if (Test-Path -LiteralPath $destination) { throw "Existing incompatible Flutter cache: $destination. Move it aside manually." }
-    $downloads = Join-Path $CacheRoot 'downloads'; Ensure-Directory $downloads
+    $downloads = Join-Path $ArchiveRoot 'downloads'; Ensure-Directory $downloads
     $legacy = [IO.Path]::Combine($downloads,([IO.Path]::GetFileNameWithoutExtension($selected.Archive) + '-' + $selected.SHA256 + '.zip'))
     $archive = Get-CompactCacheFile $downloads $selected.SHA256 '.zip'
     if ($legacy.Length -lt 260 -and [IO.File]::Exists($legacy)) { $archive = $legacy }
@@ -1332,8 +1372,19 @@ function Ensure-Flutter($Requirements, [string] $CacheRoot) {
     try {
         Extract-VerifiedZip $archive $stage -FinalRoot $destination -Owned $ownedSdkPaths
         Write-Host 'Validating and initializing the extracted Flutter SDK...'
-        $info = Get-FlutterInfo $stage $Requirements
-        if ($null -eq $info -or $info.Version -ne $selected.Version -or $info.DartVersion -ne $selected.DartVersion) { throw 'Extracted Flutter SDK does not match verified release metadata.' }
+
+        $info = Get-FlutterInfo $stage $Requirements -Required
+        if ($null -eq $info) { throw 'Extracted Flutter SDK is incomplete or incompatible with the required channel, versions or package pins.' }
+        if ($info.Version -ne $selected.Version -or $info.DartVersion -ne $selected.DartVersion) {
+            throw "Expected Flutter $($selected.Version) / Dart $($selected.DartVersion), got Flutter $($info.Version) / Dart $($info.DartVersion)."
+        }
+        if ($ArchiveRoot -ne $CacheRoot) {
+            Write-Host 'Checking Flutter warm startup before publishing the SDK...'
+            $warm = Get-FlutterInfo $stage $Requirements -Required
+            if ($null -eq $warm -or $warm.Version -ne $selected.Version -or $warm.DartVersion -ne $selected.DartVersion) {
+                throw 'Flutter failed the second startup check. The SDK has not been published.'
+            }
+        }
         Write-Host "Publishing verified Flutter SDK: $destination"
         [IO.Directory]::Move($stage,$destination)
         $ownedSdkPaths.Clear()
@@ -1346,7 +1397,7 @@ function Ensure-Flutter($Requirements, [string] $CacheRoot) {
         }
     }
     Write-Host 'Checking the installed Flutter SDK...'
-    $info = Get-FlutterInfo $destination $Requirements
+    $info = Get-FlutterInfo $destination $Requirements -Required
     if ($null -eq $info) { throw 'Flutter SDK is not usable after provisioning.' }
     return $info
 }
@@ -2143,7 +2194,13 @@ try {
     if ($FlutterDir) { Assert-BuildPathWhitespaceFree (Get-FullPath $FlutterDir) 'Flutter SDK (-FlutterDir)' }
     if ($env:FLUTTER_ROOT -and -not $FlutterDir) { Assert-BuildPathWhitespaceFree (Get-FullPath $env:FLUTTER_ROOT) 'FLUTTER_ROOT' }
     $configuredPubCache = $env:PUB_CACHE
-    $pubCache = Resolve-PubCachePath $base $configuredPubCache
+    $dartRoot = Resolve-DartWorkspace $base $env:LOCALAPPDATA ([bool]$BaseDir) ([bool]$AssumeYes)
+    $separateDart = $dartRoot -ne $base
+    Assert-DartPath $dartRoot 'Dart workspace'
+    Assert-SafeDirectory $dartRoot
+    if ($FlutterDir) { Assert-DartPath (Get-FullPath $FlutterDir) 'Flutter SDK (-FlutterDir)' }
+    $pubCache = Resolve-PubCachePath $dartRoot $configuredPubCache
+    Assert-DartPath $pubCache 'PUB_CACHE'
     $layout = Resolve-BuildOutput $source $parent $standalone $DistDir
     $checkoutOutput = $layout.InCheckout
     $dist = $layout.Path
@@ -2178,11 +2235,24 @@ try {
         }
         Write-Host "History     : $stageParent"
     }
-    if (-not (Confirm-Build)) { $cancelled = $true; $exitCode = 0; return }
+    if ($separateDart) {
+        foreach ($other in @($base,$source,$dist,$stageParent)) {
+            if ((Test-Within $dartRoot $other) -or (Test-Within $other $dartRoot)) { throw "Dart workspace overlaps $other" }
+        }
+        Write-Warning 'Parentheses in the toolchain path break Dart native hooks.'
+        Write-Host "Dart workspace: $dartRoot (persistent Flutter SDK, default Pub cache and temporary build files)"
+        Write-Host 'Git, Inno Setup, downloaded archives and output stay in the paths shown above.'
+        Write-Host 'The existing Flutter ZIP can be reused. A separate SDK extraction and Pub restore may require additional disk space.'
+    }
+    if (-not (Confirm-Build $separateDart)) { $cancelled = $true; $exitCode = 0; return }
     [Net.ServicePointManager]::SecurityProtocol = $originalTls -bor [Net.SecurityProtocolType]::Tls12
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
     Ensure-Directory $base; Ensure-Directory $dist
     $cacheLock = Acquire-Lock (Join-Path $base '.bootstrapper.lock')
+    if ($separateDart) {
+        Ensure-Directory $dartRoot
+        $dartLock = Acquire-Lock (Join-Path $dartRoot '.bootstrapper.lock')
+    }
     # Lock beside the checkout rather than creating files inside it. A common
     # local lock root serializes runs even when -BaseDir differs.
     $lockRoot = Join-Path $env:LOCALAPPDATA 'Nyrna-Build-Bootstrapper\locks'; Ensure-Directory $lockRoot
@@ -2218,7 +2288,7 @@ try {
         $dirty = [string][bool]$status
     }
     Step 'Creating isolated source snapshot'
-    $newWork = New-StagingPath $base '.work-'
+    $newWork = New-StagingPath $dartRoot '.work-'
     if (Test-Path -LiteralPath $newWork) { throw 'Unexpected snapshot directory collision.' }
     $workDir = $newWork
     New-SourceSnapshot $source $workDir
@@ -2231,13 +2301,14 @@ try {
     if ($requirements.Pin) { Write-Host "Flutter exact version: $($requirements.Pin)" }
     $env:FLUTTER_SUPPRESS_ANALYTICS = 'true'
     # Keep the effective Pub cache whitespace-free without changing persistent settings.
+    if ($env:FLUTTER_ROOT -match '[()]') { $env:FLUTTER_ROOT = $null }
     $env:PUB_CACHE = $pubCache
     Ensure-Directory $env:PUB_CACHE
     foreach ($name in @('CI','GITHUB_ACTIONS','GITHUB_TOKEN','GH_TOKEN','CMAKE_GENERATOR_INSTANCE','CMAKE_GENERATOR','CMAKE_GENERATOR_PLATFORM','CMAKE_GENERATOR_TOOLSET','CMAKE_TOOLCHAIN_FILE','CMAKE_POLICY_DEFAULT_CMP0149','CMAKE_WINDOWS_KITS_10_DIR','VSINSTALLDIR','VCINSTALLDIR','VCToolsInstallDir','WindowsSdkDir','WindowsSDKVersion','INCLUDE','LIB','LIBPATH')) { [Environment]::SetEnvironmentVariable($name,$null,'Process') }
-    $flutter = Ensure-Flutter $requirements $base
+    $flutter = Ensure-Flutter $requirements $dartRoot $base
     if ((Test-Within $flutter.Root $source) -or (Test-Within $flutter.Root $dist)) { throw 'Flutter SDK must be outside the source and distribution directories.' }
     foreach ($buildPath in @($flutter.Root,$workDir,$env:PUB_CACHE)) {
-        if (Test-BuildPathWhitespace $buildPath) { throw "Unsafe native Dart build path contains whitespace: $buildPath" }
+        Assert-DartPath $buildPath 'Native Dart build path'
     }
     Add-ToolPath (Join-Path $flutter.Root 'bin')
     $env:FLUTTER_ROOT = $flutter.Root
@@ -2327,6 +2398,7 @@ try {
         }
     }
     if ($null -ne $sourceLock) { $sourceLock.Dispose() }
+    if ($null -ne $dartLock) { $dartLock.Dispose() }
     if ($null -ne $cacheLock) { $cacheLock.Dispose() }
     foreach ($name in $originalEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name,$originalEnvironment[$name],'Process') }
     [Net.ServicePointManager]::SecurityProtocol = $originalTls

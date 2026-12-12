@@ -59,3 +59,11 @@ Reuse an existing Git executable or a validated MinGit cache. Download the offic
 When Windows PowerShell x86 is missing, the bootstrapper checks the required Visual C++ redistributables before an authorized Visual Studio installation or modification. It reads the selected instance's catalog. For a new installation, the signed Build Tools bootstrapper downloads a temporary runtime layout for its channel. This can transfer files even when the installed versions are sufficient.
 
 The selected components determine the runtime architectures. The x64 package can require x86 as a dependency. Each installed version is checked separately. Only missing or older runtimes are installed system-wide, using the Visual Studio cache or a verified Microsoft download. The script checks SHA-256, Microsoft Authenticode and the installed version. Both `-NoInstall` and `-NoVisualStudioChanges` disable this workaround. Other missing Windows components can still prevent setup.
+
+## Dart native hook paths
+
+Dart native hooks may split executable and argument paths at a parenthesis, even when Flutter itself starts. If the default toolchain path contains parentheses, the interactive confirmation offers a separate physical workspace under `%LOCALAPPDATA%\Nyrna\<16 hex digits>`. The suffix is derived from the toolchain path. Accepting places the managed Flutter SDK, default Pub cache and temporary source snapshot there. The SDK and packages persist for reuse. The original source, Git, Inno Setup, ZIP downloads and distribution stay in place. The first run may need another SDK extraction and package downloads. Existing SDKs are left untouched. No drive mappings or links are created.
+
+For unattended builds, or if the suggested path contains whitespace or parentheses, select a safe `-BaseDir`. Explicit `-FlutterDir` and configured `PUB_CACHE` paths must also be free of whitespace and parentheses. The bootstrapper skips incompatible SDK paths during discovery.
+
+Run `tests/Test-FlutterLauncher.ps1`. Retain stderr and exit status on failed startup. Verify both launches, cache reuse, build_runner and the Windows build. Never patch shared.bat to address native hooks. Do not retry a failed launch as a checksum failure.

@@ -164,6 +164,10 @@ The first MinGit download uses the latest stable x64 ZIP and verifies its SHA-25
 
 New cache names for Flutter, MinGit and Inno Setup downloads use 16 hexadecimal digits of the digest. The bootstrapper checks the full digest and can reuse existing files with longer names.
 
+Dart native hooks may split executable and argument paths at a parenthesis, even when Flutter itself starts. If the default toolchain path contains parentheses, the interactive confirmation offers a separate physical workspace under `%LOCALAPPDATA%\Nyrna\<16 hex digits>`. The suffix is derived from the toolchain path. Accepting places the managed Flutter SDK, default Pub cache and temporary source snapshot there. The SDK and packages persist for reuse. The original source, Git, Inno Setup, ZIP downloads and distribution stay in place. The first run may need another SDK extraction and package downloads. Existing SDKs are left untouched. No drive mappings or links are created.
+
+For unattended builds, or if the suggested path contains whitespace or parentheses, select a safe `-BaseDir`. Explicit `-FlutterDir` and configured `PUB_CACHE` paths must also be free of whitespace and parentheses. The bootstrapper skips incompatible SDK paths during discovery.
+
 New Flutter SDKs use `f<version>/bin` directly. Earlier SDK layouts and verified archives are still recognized. Deep entries use the Windows Unicode file APIs with the `\\?\` prefix during extraction. All SDK files are kept. PowerShell must permit Add-Type when these APIs are needed. External build tools may still impose their own limits.
 
 Keep the script, checkout, output, toolchain, Flutter SDK and Pub cache paths free of whitespace for Dart native hooks. Use a short `-BaseDir` for deeply nested SDK files. Temporary folders use compact identifiers. Keep ordinary build paths below 260 characters for files and 248 for directories. External tools can create additional files.
