@@ -169,16 +169,15 @@ powershell.exe -NoProfile -File ".\src\nyrna_build_bootstrapper.ps1"
 powershell.exe -NoProfile -File ".\nyrna_build_bootstrapper.ps1"
 ```
 
-The examples below use the repository layout. For a separate download, omit `src\` from the script path. In a full clone or ZIP, the script recognizes the root by its README and `tests/` directory. Generated files keep their previous locations outside `src/`. A separate download uses its own folder as the starting point.
+The examples below use the repository layout. For a separate download, omit `src\` from the script path. In standalone mode the script uses its own directory as the base for default paths, regardless of the current working directory. In a full clone or ZIP this is `src/`.
 
 If Windows blocks a downloaded script, review its contents and use `Unblock-File` on that file if appropriate. Run an administrator console if Visual Studio needs to be installed or modified.
 
 Select the desired target, review the configuration and select Y to proceed. The resulting directory structure will be similar to:
 
 ```text
-Nyrna-Build-Bootstrapper/
-├── src/
-│   └── nyrna_build_bootstrapper.ps1
+Nyrna-Build-Bootstrapper/src/
+├── nyrna_build_bootstrapper.ps1
 ├── nyrna/
 │   ├── .git/
 │   ├── pubspec.yaml
