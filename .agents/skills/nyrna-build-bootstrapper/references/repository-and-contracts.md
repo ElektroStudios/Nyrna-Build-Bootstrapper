@@ -26,7 +26,7 @@ Menu: 1 Portable, 2 Installer, 3 Both, 4 Unpacked, 0 Exit. No implicit default. 
 
 ## Dependency scope
 
-Actual pipeline: Git, WinGet if needed, compatible stable Flutter with its bundled Dart, registered MSVC and bundled CMake, complete Windows SDK, app-local VC runtime, locked Pub packages and Inno Setup only for Installer/Both. No Android SDK, Java, Qt, GCC/MinGW, WinLibs, LLVM, WiX, .NET SDK, UPX or Python provisioning unless a future upstream change explicitly establishes a new requirement. Do not import unrelated dependencies from sibling bootstrappers. The selected local revision defines applicable pins.
+Actual pipeline: Git or MinGit, compatible stable Flutter with its bundled Dart, registered MSVC and bundled CMake, complete Windows SDK, app-local VC runtime, locked Pub packages and Inno Setup only for Installer/Both. No Android SDK, Java, Qt, GCC/MinGW, WinLibs, LLVM, WiX, .NET SDK, UPX or Python provisioning unless a future upstream change explicitly establishes a new requirement. Do not import unrelated dependencies from sibling bootstrappers. The selected local revision defines applicable pins.
 
 ## Output, dependencies and verification
 

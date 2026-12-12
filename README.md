@@ -62,8 +62,7 @@ Type the option number and press **Enter**. You can edit your choice before subm
 
 | Dependency&emsp;&emsp;&emsp;&emsp; | Resolution |
 | --- | --- |
-| Git | Reuses a working installation or installs `Git.Git` using WinGet when required. |
-| WinGet | Used only for missing Git. Attempts App Installer registration and the official Microsoft.WinGet.Client module if needed. |
+| Git | Reuses working Git or caches verified [MinGit](https://github.com/git-for-windows/git/releases) in the toolchain directory when required. |
 | Flutter and Dart | Reads SDK constraints from `pubspec.yaml` and `pubspec.lock`, and the supported literal CI Flutter selector. Reuses compatible stable x64 SDKs or downloads an official versioned Flutter ZIP and checks its SHA-256. Dart is bundled with Flutter. |
 | Visual Studio / MSVC | Inventories registered stable, prerelease and incomplete instances and verifies physical x64 toolchain files and Flutter-required component registration. |
 | Windows SDK | Reuses a complete installed SDK, including one installed through another Visual Studio instance. If none is complete, resolves the component ID from the selected instance's catalog. |
@@ -140,12 +139,16 @@ Flutter downloads still reject redirects and require the published SHA-256. Buil
 - 64-bit Windows 10 version 1809 or newer, or Windows 11, on x64, with Windows PowerShell 5.1. The selected Flutter SDK and Visual Studio release must also support the host OS.
 - Visual Studio 2022 or newer supported by the selected Flutter SDK, with the required registered desktop C++ components. CMake 3.21 or newer is required by the bootstrapper's isolated toolchain configuration; the selected upstream minimum may be higher.
 - Writable local source and distribution directories, with a separate toolchain cache. Short paths are recommended. The script directory, source, distribution, toolchain, explicit Flutter SDK and configured Pub cache paths must be whitespace-free. Paths containing command-shell metacharacters, reparse points or UNC roots are not supported.
-- Internet access for the initial source checkout, missing prerequisites and uncached packages/engine artifacts. WinGet provisioning requires a functional AppX/MSIX environment. Visual Studio installation or modification requires elevation; reuse of an already complete installation does not inherently require it.
+- Internet access for the initial source checkout, missing prerequisites and uncached packages/engine artifacts. Visual Studio installation or modification requires elevation; reuse of an already complete installation does not inherently require it.
 - Sufficient free disk space for the Flutter SDK, Dart package cache, source snapshot and compiled artifacts.
 
 Git and Visual Studio do not need to be installed beforehand. Flutter and missing Inno Setup compiler files are acquired in the selected toolchain cache; Inno Setup is never installed by the bootstrapper. No separate installation of PowerShell 7 or Dart is required. Flutter Windows desktop support must be enabled; it is enabled by default in current Flutter releases. If manually disabled in an existing SDK, enable it explicitly with `flutter config --enable-windows-desktop` before retrying.
 
 ## Usage
+
+### Portable dependencies
+
+The first MinGit download uses the latest stable x64 ZIP and its SHA-256 from the official GitHub release. Later runs use the local executable without a release lookup. `-NoInstall` allows existing tools only. The bootstrapper does not require WinGet.
 
 ### Windows path length
 
@@ -289,7 +292,7 @@ These files are for contributors and AI agents only. They are not required to ru
 - **Native library:** Upstream includes the precompiled `assets/lib/windows/NativeLibrary.dll`; this workflow copies the asset as upstream specifies and does not rebuild it independently. The resulting application is a complete multi-file Flutter distribution, not a standalone executable.
 - **Source snapshots:** Reparse points in copied source inputs are rejected. Generated directories are omitted even if a developer placed custom files in them. A snapshot is not an atomic filesystem transaction; keep the original checkout unchanged during acquisition. Relative local dependencies outside the source snapshot are not part of the current upstream layout and are unsupported.
 - **Redistribution:** The bootstrapper produces unsigned local builds, not official signed releases. Runtime DLLs are taken from the Visual Studio redistributable directories; applicable Microsoft and upstream redistribution terms must be respected.
-- **Windows support:** Stripped-down Windows or Windows Server Core installations may not provide supported WinGet, desktop components or Flutter tooling. Package installation can require network access, sufficient permissions and restart. `-NoInstall` is not a network sandbox.
+- **Windows support:** Stripped-down Windows or Windows Server Core installations may not provide desktop components or Flutter tooling. Package installation can require network access, sufficient permissions and restart. `-NoInstall` is not a network sandbox.
 
 Further testing and contributions are welcome.
 
