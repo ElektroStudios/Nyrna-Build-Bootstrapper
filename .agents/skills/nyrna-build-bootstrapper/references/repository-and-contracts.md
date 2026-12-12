@@ -32,8 +32,12 @@ Actual pipeline: Git, WinGet if needed, compatible stable Flutter with its bundl
 
 Publish validated packages to output in existing checkouts. Continue building from an isolated snapshot that excludes previous packages.
 
-Standalone builds and explicit `-DistDir` overrides keep their timestamped directories. In an existing checkout, the script backs up conflicting output names under `.previous-<id>` in each destination and attempts to restore them if publication fails. Unrelated files stay in place.
+Standalone builds and explicit `-DistDir` overrides keep their timestamped directories. In an existing checkout, the script stages packages outside the source and stores `build-info.txt` and any displaced artifacts in the sibling `nyrna-build/checkout-<run>/` directory. Backups are under `previous/`. The configuration shows the history root. Failed publication attempts to restore the previous files. Older reports and backups are left untouched.
 
 Extract Flutter and innounp ZIP files with throttled progress and grouped entry counts. Retry eligible extraction failures with Expand-Archive in a clean stage.
 
 Use regional grouping for displayed counts and sizes. Keep versions, checksums, identifiers and machine inputs literal. Run the offline scripts in `tests/` individually with `-NoProfile` (`Test-Bootstrapper.ps1`, `Test-Downloads.ps1`, `Test-Extraction.ps1`, `Test-Menu.ps1`, `Test-Output.ps1`).
+
+## Git working tree
+
+Keep bootstrapper reports, backups and private packaging stages outside the upstream checkout. Never edit upstream Git ignore rules, index or tracked files to hide generated artifacts. Compare Git status before and after a repeated build, including untracked files. Preserve pre-existing changes and recovery files. Keep validated Nyrna packages under output and build from an isolated snapshot. Save reports and displaced artifacts in the sibling nyrna-build directory. Verify Git status, collisions and rollback in an isolated checkout. Run `tests/Test-GitStatus.ps1` with Git available.

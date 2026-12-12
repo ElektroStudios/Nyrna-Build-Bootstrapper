@@ -1489,17 +1489,26 @@ function Ensure-InnoSetup([string] $CacheRoot, [string] $Git) {
 function Resolve-BuildOutput([string] $SourceRoot, [string] $Parent, [bool] $Standalone, [string] $Override) {
     if ($Override) { return [pscustomobject]@{ InCheckout=$false; Path=(Get-FullPath $Override) } }
     if ($Standalone) { return [pscustomobject]@{ InCheckout=$false; Path=(Join-Path $Parent 'nyrna-build') } }
-    return [pscustomobject]@{ InCheckout=$true; Path=(Join-Path $SourceRoot 'output') }
+    return [pscustomobject]@{ InCheckout=$true; History=(Join-Path $Parent 'nyrna-build'); Path=(Join-Path $SourceRoot 'output') }
 }
 
 # Only move validated, staged artifacts. Never clean the checkout's output
 # directory. Preserve colliding names and roll the batch back on failure.
 function Publish-CheckoutFiles([string] $Stage, [string] $Directory) {
-    $id = '.previous-' + [guid]::NewGuid().ToString('N')
+    # Staging and history share the external build root, outside the source.
+    $parent = Split-Path -Parent $Stage
+    Assert-SafeDirectory $parent
+    $history = Join-Path $parent ('checkout-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+    $manifest = Join-Path $Stage 'build-info.txt'
+    $report = Join-Path $history 'build-info.txt'
+    $previous = Join-Path $history 'previous'
+    $info = Get-Item -LiteralPath $manifest -Force -ErrorAction Stop
+    if ($info.PSIsContainer -or ($info.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid build manifest.' }
+    New-Item -ItemType Directory -Path $history -ErrorAction Stop | Out-Null
     $moves = [Collections.Generic.Stack[object]]::new()
-    $backups = @{}
     try {
         foreach ($item in @(Get-ChildItem -LiteralPath $Stage -Force)) {
+            if ($item.Name -eq 'build-info.txt') { continue }
             if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Unexpected link: $($item.FullName)" }
             $folder = $Directory
             Assert-SafeDirectory $folder
@@ -1510,17 +1519,15 @@ function Publish-CheckoutFiles([string] $Stage, [string] $Directory) {
                 if ($prior.PSIsContainer -ne $item.PSIsContainer -or ($prior.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
                     throw "Incompatible output path: $dest"
                 }
-                if (-not $backups.ContainsKey($folder)) {
-                    $backups[$folder] = Join-Path $folder $id
-                    New-Item -ItemType Directory -Path $backups[$folder] -ErrorAction Stop | Out-Null
-                }
-                $saved = Join-Path $backups[$folder] $item.Name
+                [void][IO.Directory]::CreateDirectory($previous)
+                $saved = Join-Path $previous $item.Name
                 if ($item.PSIsContainer) { [IO.Directory]::Move($dest,$saved) } else { [IO.File]::Move($dest,$saved) }
                 $moves.Push(@{ From=$saved; To=$dest; Folder=$item.PSIsContainer })
             }
             if ($item.PSIsContainer) { [IO.Directory]::Move($item.FullName,$dest) } else { [IO.File]::Move($item.FullName,$dest) }
             $moves.Push(@{ From=$dest; To=$item.FullName; Folder=$item.PSIsContainer })
         }
+        [IO.File]::Move($manifest,$report)
     } catch {
         while ($moves.Count) {
             $move = $moves.Pop()
@@ -1530,7 +1537,8 @@ function Publish-CheckoutFiles([string] $Stage, [string] $Directory) {
         }
         throw
     }
-    foreach ($backup in $backups.Values) { Write-Host "Previous files: $backup" }
+    Write-Host "Build report: $report"
+    if (Test-Path -LiteralPath $previous) { Write-Host "Previous files: $previous" }
 }
 
 function New-SourceSnapshot([string] $Source, [string] $Destination, [switch] $IncludeGenerated) {
@@ -1631,6 +1639,17 @@ try {
     if ((Test-Within $pubCache $source) -or (Test-Within $pubCache $dist)) { throw 'PUB_CACHE must not be inside the original source or distribution directory.' }
     Step 'Build configuration'
     Write-Host "Source:       $source`nToolchain:    $base`nPub cache:    $pubCache`nDistribution: $dist`nTarget:       $script:SelectedTarget`nUpdate:       $UpdateSource`nNoInstall:    $NoInstall"
+    $stageParent = $dist
+    if ($checkoutOutput) {
+        $stageParent = $layout.History
+        Assert-SafeDirectory $stageParent
+        foreach ($other in @($source,$base)) {
+            if ((Test-Within $stageParent $other) -or (Test-Within $other $stageParent)) {
+                throw "Checkout history must be separate from source and toolchain: $stageParent"
+            }
+        }
+        Write-Host "History     : $stageParent"
+    }
     if (-not (Confirm-Build)) { $cancelled = $true; $exitCode = 0; return }
     [Net.ServicePointManager]::SecurityProtocol = $originalTls -bor [Net.SecurityProtocolType]::Tls12
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -1725,7 +1744,9 @@ try {
         foreach ($file in $script:RuntimeFiles) { Copy-Item -LiteralPath (Join-Path $vs.Runtime $file) -Destination (Join-Path $bundle $file) -Force }
         foreach ($file in @('README.md','LICENSE','ATTRIBUTION.md')) { if (Test-Path -LiteralPath $file -PathType Leaf) { Copy-Item -LiteralPath $file -Destination $bundle -Force } }
         Step 'Packaging selected distribution'
-        $newPublish = Join-Path $dist ('.stage-' + [guid]::NewGuid().ToString('N'))
+        Assert-SafeDirectory $stageParent
+        [void][IO.Directory]::CreateDirectory($stageParent)
+        $newPublish = Join-Path $stageParent ('.stage-' + [guid]::NewGuid().ToString('N'))
         if (Test-Path -LiteralPath $newPublish) { throw 'Unexpected distribution staging directory collision.' }
         $publishStage = $newPublish; Ensure-Directory $publishStage
         if ($script:SelectedTarget -in @('Installer','Both')) {

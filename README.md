@@ -21,18 +21,18 @@ See also my other [Build Bootstrapper projects](https://github.com/ElektroStudio
 ## Screenshots
 
 <p align="center">
-  <img src="./images/screenshot_01.png" width="48%" alt="01" />
-  <img src="./images/screenshot_02.png" width="48%" alt="02" />
+  <img src="./screenshots/01.png" width="48%" alt="01" />
+  <img src="./screenshots/02.png" width="48%" alt="02" />
 </p>
 
 <p align="center">
-  <img src="./images/screenshot_03.png" width="48%" alt="03" />
-  <img src="./images/screenshot_04.png" width="48%" alt="04" />
+  <img src="./screenshots/03.png" width="48%" alt="03" />
+  <img src="./screenshots/04.png" width="48%" alt="04" />
 </p>
 
 <p align="center">
-  <img src="./images/screenshot_05.png" width="48%" alt="05" />
-  <img src="./images/screenshot_06.png" width="48%" alt="06" />
+  <img src="./screenshots/05.png" width="48%" alt="05" />
+  <img src="./screenshots/06.png" width="48%" alt="06" />
 </p>
 
 ## Features
@@ -151,7 +151,7 @@ Git and Visual Studio do not need to be installed beforehand. Flutter and missin
 
 Existing checkouts receive validated packages in `output/`. The build runs in an isolated snapshot that excludes previous packages.
 
-Standalone builds and explicit `-DistDir` overrides keep their timestamped directories. In an existing checkout, the script backs up conflicting output names under `.previous-<id>` in each destination and attempts to restore them if publication fails. Unrelated files stay in place.
+Standalone builds and explicit `-DistDir` overrides keep their timestamped directories. In an existing checkout, the script stages packages outside the source and stores `build-info.txt` and any displaced artifacts in the sibling `nyrna-build/checkout-<run>/` directory. Backups are under `previous/`. The configuration shows the history root. Failed publication attempts to restore the previous files. Older reports and backups are left untouched.
 
 Flutter and innounp ZIP extraction shows grouped entry counts and refreshes at most twice per second, plus completion. Recoverable errors trigger one `Expand-Archive` retry in an empty staging directory.
 
@@ -217,7 +217,7 @@ Place the script in the root of your existing Nyrna checkout or an appropriate s
 .\nyrna_build_bootstrapper.ps1 -RepoDir 'D:\Projects\nyrna'
 ```
 
-The original source is not cloned, fetched, pulled or switched. Build intermediates remain in the temporary snapshot. Only validated packages and their build information are published to the destination. Existing local changes are included, except for excluded generated directories and Git metadata.
+The original source is not cloned, fetched, pulled or switched. Build intermediates remain in the temporary snapshot. Only validated packages are published to the checkout output directory. Existing local changes are included, except for excluded generated directories and Git metadata.
 
 ### Unattended build
 
