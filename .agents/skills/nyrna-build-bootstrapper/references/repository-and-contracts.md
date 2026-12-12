@@ -2,7 +2,7 @@
 
 ## Scope and actual baseline
 
-The repository owns `bootstrap_and_build_interactive.ps1`, not the upstream Nyrna application. It automates source acquisition, prerequisite provisioning, Dart/Flutter compilation for Windows, and portable/installer/unpacked deployment. The script is a self-contained distributable file. Agent instructions and the test harness are not required at runtime. Use English throughout.
+The repository owns `nyrna_build_bootstrapper.ps1`, not the upstream Nyrna application. It automates source acquisition, prerequisite provisioning, Dart/Flutter compilation for Windows, and portable/installer/unpacked deployment. The script is a self-contained distributable file. Agent instructions and the test harness are not required at runtime. Use English throughout.
 
 - Repository: https://github.com/ElektroStudios/Nyrna-Build-Bootstrapper
 - Upstream: https://github.com/Merrit/nyrna.git, branch `main` for managed standalone acquisition.

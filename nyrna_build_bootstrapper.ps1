@@ -1,14 +1,16 @@
 ﻿<#PSScriptInfo
-.VERSION 1.0
+.VERSION 1.1
 #>
 
 # Copyright 2026 ElektroStudios
+
 # SPDX-License-Identifier: MIT
+
 #Requires -Version 5.1
 
 <#
 .SYNOPSIS
-    Acquires, builds and packages Nyrna for x64 Windows.
+    Acquires, builds and packages Nyrna for Windows.
 .DESCRIPTION
     Builds a private snapshot of the official main branch or a selected checkout.
     Reuses compatible Flutter and Visual Studio tools, installs only missing
@@ -64,7 +66,6 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
 $PSNativeCommandUseErrorActionPreference = $false
 $sourceUrl = 'https://github.com/Merrit/nyrna.git'
 $upstreamBranch = 'main'
@@ -82,8 +83,26 @@ $publishStage = ''
 $exitCode = 1
 $cancelled = $false
 
+# Read a complete line so users can edit the choice before pressing Enter.
+function Read-MenuChoice([string] $Prompt, [string[]] $Allowed) {
+    while ($true) {
+        $line = Read-Host $Prompt
+        if ($null -eq $line) { throw 'Input ended before a choice was submitted.' }
+        $choice = $line.Trim()
+        Write-Host ''
+        if ($choice -in $Allowed) {
+            $script:MenuGapWritten = $true
+            return $choice
+        }
+        Write-Host ("Enter one of the following options: {0}." -f ($Allowed -join ', ')) -ForegroundColor Yellow
+    }
+}
+
 function Step([string] $Message) {
-    Write-Host "`n=== $Message ===" -ForegroundColor Cyan
+    # The prompt already printed the separator before the next stage.
+    if (-not (Get-Variable -Name MenuGapWritten -Scope Script -ValueOnly -ErrorAction Ignore)) { Write-Host '' }
+    $script:MenuGapWritten = $false
+    Write-Host "=== $Message ===" -ForegroundColor Cyan
 }
 
 # Native stdout must not become an accidental function return value.
@@ -215,7 +234,145 @@ function Register-ExistingAppInstaller {
     try { Add-AppxPackage -RegisterByFamilyName -MainPackage 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe' -ErrorAction Stop | Out-Null }
     catch { Write-Warning "App Installer registration did not succeed: $($_.Exception.Message)" }
 }
+function Quote-NativeArgument([string]$Value) {
+    # Windows CommandLineToArgvW/CRT-compatible quoting, including trailing backslashes.
+    if ($Value.Length -gt 0 -and $Value -notmatch '[\s"]') { return $Value }
+    $b = [System.Text.StringBuilder]::new()
+    [void]$b.Append('"'); $slashes = 0
+    foreach ($ch in $Value.ToCharArray()) {
+        if ($ch -eq '\') { $slashes++; continue }
+        if ($ch -eq '"') { [void]$b.Append(('\' * (2 * $slashes + 1))); [void]$b.Append('"') }
+        else { [void]$b.Append(('\' * $slashes)); [void]$b.Append($ch) }
+        $slashes = 0
+    }
+    [void]$b.Append(('\' * (2 * $slashes))); [void]$b.Append('"'); $b.ToString()
+}
+function Join-NativeArguments([string[]]$Arguments) { (($Arguments | ForEach-Object { Quote-NativeArgument $_ }) -join ' ') }
+function Get-DownloadCurl {
+    # Prefer the Windows-provided executable. Never resolve PowerShell's curl alias.
+    $systemCurl = Join-Path $env:SystemRoot 'System32\curl.exe'
+    if ([IO.File]::Exists($systemCurl)) { return $systemCurl }
+    # An elevated bootstrapper must not execute a user-controlled PATH binary.
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+        if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { return $null }
+    } finally { $identity.Dispose() }
+    $command = Get-Command -Name 'curl.exe' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -ne $command) { return $command.Source }
+    return $null
+}
+function New-DownloadStagingPath([string]$FinalPath) {
+    # Keep the digest in the verified cache filename, not in the temporary name.
+    # Windows curl can misreport long output paths as 'bad output glob' (exit 3).
+    if ($FinalPath.Length -ge 260) { throw 'Download cache path is too long for legacy Windows tools. Use a shorter -BaseDir; existing cache files are preserved.' }
+    $directory = [IO.Path]::GetDirectoryName($FinalPath)
+    if ([string]::IsNullOrWhiteSpace($directory)) { throw 'Expected an absolute download cache path.' }
+    $temporary = [IO.Path]::Combine($directory,('download-' + [Guid]::NewGuid().ToString('N') + '.part'))
+    if ($temporary.Length -ge 260) { throw 'Download staging path is too long. Use a shorter -BaseDir.' }
+    if ([IO.File]::Exists($temporary) -or [IO.Directory]::Exists($temporary)) { throw 'Download staging path already exists; preserved.' }
+    $temporary
+}
+function Invoke-CurlDownload([string]$Curl,[string]$Uri,[string]$Path,[switch]$NoRedirect) {
+    # Ignore .curlrc. Use the directory and leaf separately to avoid Windows output glob errors.
+    $arguments = @('--disable','--globoff','--fail','--proto','=https','--proto-redir','=https',
+        '--connect-timeout','30','--speed-limit','1','--speed-time','120','--retry','2')
+    if ($NoRedirect) { $arguments += @('--location','--max-redirs','0') }
+    else { $arguments += '--location' }
+    $arguments += @('--output',[IO.Path]::GetFileName($Path),'--url',$Uri)
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = $Curl
+    $info.WorkingDirectory = [IO.Path]::GetDirectoryName($Path)
+    $info.Arguments = Join-NativeArguments $arguments
+    $info.UseShellExecute = $false
+    # Inherit stdout/stderr so the native meter is visible and never enters a PS pipeline.
+    $process = [Diagnostics.Process]::new(); $process.StartInfo = $info
+    $started = $false
+    try {
+        if (-not $process.Start()) { throw 'Unable to start curl.exe.' }
+        $started = $true
+        while (-not $process.WaitForExit(250)) { }
+        if ($process.ExitCode -ne 0) { throw "curl.exe download failed (exit $($process.ExitCode))." }
+    } finally {
+        # Cancel only this operation's own process, never other curl sessions.
+        if ($started -and -not $process.HasExited) {
+            try { $process.Kill(); $process.WaitForExit() } catch { if (-not $process.HasExited) { throw } }
+        }
+        $process.Dispose()
+    }
+}
+function Invoke-BitsDownload([string]$Uri,[string]$Path,[switch]$NoRedirect) {
+    $job = $null
+    try {
+        Import-Module BitsTransfer -ErrorAction Stop
+        $options = @{}
+        # BG_HTTP_REDIRECT_POLICY_DISALLOW for the exact Flutter SDK URL.
+        if ($NoRedirect) { $options.SecurityFlags = 0x200 }
+        $job = Start-BitsTransfer @options -Source $Uri -Destination $Path -Priority Foreground -Asynchronous -DisplayName ('Bootstrapper-download-'+[Guid]::NewGuid().ToString('N')) -ErrorAction Stop
+        $lastBytes = [uint64]0; $idle = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            try { $state = Get-BitsTransfer -JobId $job.JobId -ErrorAction Stop }
+            catch {
+                if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { throw [OperationCanceledException]::new('BITS job no longer exists.') }
+                throw
+            }
+            if ($null -eq $state) { throw [OperationCanceledException]::new('BITS job no longer exists.') }
+            $job = $state
+            switch ([string]$job.JobState) {
+                'Transferred' { Complete-BitsTransfer -BitsJob $job -ErrorAction Stop | Out-Null; $job = $null; return }
+                'Error' { throw "BITS transfer failed: $($job.ErrorDescription)" }
+                'TransientError' { throw "BITS transient transfer error: $($job.ErrorDescription)" }
+                { $_ -in @('Cancelled','Canceled') } { throw [OperationCanceledException]::new('BITS transfer was cancelled.') }
+                'Suspended' { throw [OperationCanceledException]::new('BITS transfer was suspended.') }
+                'Acknowledged' { throw 'BITS transfer ended unexpectedly.' }
+            }
+            $received = [uint64]$job.BytesTransferred
+            if ($received -ne $lastBytes) { $lastBytes = $received; $idle.Restart() }
+            if ($idle.Elapsed.TotalSeconds -ge 120) { throw 'BITS transfer made no progress for 120 seconds.' }
+            if ($job.BytesTotal -gt 0 -and $job.BytesTotal -ne [uint64]::MaxValue) {
+                Write-Host ('  BITS: {0:N1} / {1:N1} MiB ({2:N1}%)' -f ($received/1MB),($job.BytesTotal/1MB),(100.0*$received/$job.BytesTotal))
+            } else { Write-Host ('  BITS: {0:N1} MiB received' -f ($received/1MB)) }
+            Start-Sleep -Seconds 5
+        } while ($true)
+    } finally {
+        if ($null -ne $job) { Remove-BitsTransfer -BitsJob $job -Confirm:$false -ErrorAction SilentlyContinue }
+    }
+}
+# Public HTTPS files only. The caller owns staging, verification, promotion and cleanup.
+function Receive-DownloadFile([string]$Uri,[string]$Path,[int]$TimeoutSec=900,[switch]$NoRedirect) {
+    if (-not [IO.Path]::IsPathRooted($Path) -or $Path.Length -ge 260) { throw 'Use a shorter, absolute download path.' }
+    if (-not ([uri]$Uri).IsAbsoluteUri -or ([uri]$Uri).Scheme -ne 'https') { throw 'Only HTTPS downloads are supported.' }
+    if (Test-Path -LiteralPath $Path) { throw 'Download destination already exists; refusing to overwrite it.' }
+    $curl = Get-DownloadCurl
+    if ($curl) {
+        Write-Host 'Download transport: curl.exe'
+        # A present, compatible curl failing is an actionable error, not a reason to redownload.
+        Invoke-CurlDownload $curl $Uri $Path -NoRedirect:$NoRedirect
+    } else {
+        $completed = $false
+        if (Get-Command -Name Start-BitsTransfer -ErrorAction SilentlyContinue) {
+            Write-Host 'Download transport: BITS (foreground)'
+            try { Invoke-BitsDownload $Uri $Path -NoRedirect:$NoRedirect; $completed = $true }
+            catch {
+                if ($_.Exception -is [System.Management.Automation.PipelineStoppedException] -or $_.Exception -is [OperationCanceledException]) { throw }
+                Write-Warning "BITS failed: $($_.Exception.Message). Falling back to Invoke-WebRequest."
+                if ([IO.File]::Exists($Path)) { [IO.File]::Delete($Path) }
+            }
+        }
+        if (-not $completed) {
+            Write-Host 'Download transport: Invoke-WebRequest (console progress disabled)'
+            # Local preference only: avoid the Windows PowerShell 5.1 rendering bottleneck.
+            $ProgressPreference = 'SilentlyContinue'
+            $options = @{}
+            if ($NoRedirect) { $options.MaximumRedirection = 0 }
+            Invoke-WebRequest @options -UseBasicParsing -Uri $Uri -TimeoutSec $TimeoutSec -OutFile $Path -ErrorAction Stop
+        }
+    }
+    if (-not [IO.File]::Exists($Path) -or (Get-Item -LiteralPath $Path -Force).Length -le 0) { throw 'Download did not produce a nonempty file.' }
+}
+
 function Ensure-WinGet {
+    $ProgressPreference = 'SilentlyContinue'
     Refresh-Path
     $winget = Find-WorkingWinGet
     if ($winget) { return $winget }
@@ -303,20 +460,14 @@ function Select-Target {
     if ($Target) { return $Target }
     if ([Console]::IsInputRedirected) { throw 'Specify -Target for noninteractive input.' }
     Step 'Nyrna - Build target'
-    Write-Host "[1] Portable ZIP`n[2] Windows installer (EXE)`n[3] Both`n[4] Unpacked release`n`n[0] Exit"
-    while ($true) {
-        switch (Read-Host 'Select a build target') {
-            '1' { return 'Portable' }; '2' { return 'Installer' }; '3' { return 'Both' }; '4' { return 'Unpacked' }; '0' { return '' }
-            default { Write-Host 'Select 0, 1, 2, 3 or 4.' -ForegroundColor Yellow }
-        }
-    }
+    Write-Host "`n  [1] Portable ZIP`n  [2] Windows installer (EXE)`n  [3] Both`n  [4] Unpacked release`n`n  [0] Exit`n"
+    $choice = Read-MenuChoice 'Select an option [0-4]' ([string[]](0..4))
+    return @('','Portable','Installer','Both','Unpacked')[[int]$choice]
 }
 function Confirm-Build {
     if ($AssumeYes) { return $true }
     if ([Console]::IsInputRedirected) { throw 'Specify -Target and -AssumeYes for noninteractive input.' }
-    while ($true) {
-        switch (Read-Host 'Proceed? [Y/N]') { 'Y' { return $true }; 'N' { return $false }; default { Write-Host 'Enter Y or N.' } }
-    }
+    return ((Read-MenuChoice 'Continue? [Y/N]' @('Y','N')) -ieq 'Y')
 }
 
 # Supported upstream declarations are parsed as data, never executed.
@@ -555,6 +706,7 @@ function Get-SdkPinConflicts([string] $Manifest, [string] $Package, $LockedPacka
 # Flutter framework packages live in packages/. The generated sky_engine package
 # is stored in the installed engine cache; its source lives in the engine tree.
 function Test-FlutterSdkPins($Requirements, [string] $Root = '', [string] $Release = '') {
+    $ProgressPreference = 'SilentlyContinue'
     if ([bool]$Root -eq [bool]$Release) { throw 'Specify exactly one local SDK root or official Flutter release.' }
     if ($Release -and $Release -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid official Flutter release selector.' }
     foreach ($package in $Requirements.LockedPackages.SdkPackages) {
@@ -632,42 +784,14 @@ function Download-Verified([string] $URL, [string] $Archive, [string] $SHA256) {
         Write-Host 'Cached Flutter archive SHA-256 verified.' -ForegroundColor Green
         return
     }
-    $partial = $Archive + '.' + [guid]::NewGuid().ToString('N') + '.partial'
+    $partial = New-DownloadStagingPath $Archive
     $partialOwned = $false
     try {
         Write-Host "Downloading Flutter SDK archive: $URL"
         Write-Host "Destination: $Archive"
-        # Stream bytes directly; PowerShell 5.1's per-buffer progress rendering is slow.
-        $request = [Net.HttpWebRequest][Net.WebRequest]::Create($URL)
-        $request.AllowAutoRedirect = $false
-        $request.Timeout = 120000
-        $request.ReadWriteTimeout = 120000
-        $response = $null; $inputStream = $null; $outputStream = $null
-        try {
-            $response = $request.GetResponse()
-            if ([int]$response.StatusCode -ne 200) { throw "Unexpected HTTP status: $($response.StatusCode)" }
-            $total = $response.ContentLength
-            $inputStream = $response.GetResponseStream()
-            $outputStream = [IO.File]::Open($partial,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
-            $partialOwned = $true
-            $buffer = New-Object byte[] (1024 * 1024)
-            $received = [long]0; $clock = [Diagnostics.Stopwatch]::StartNew(); $last = -5.0
-            while (($read = $inputStream.Read($buffer,0,$buffer.Length)) -gt 0) {
-                $outputStream.Write($buffer,0,$read); $received += $read
-                if ($clock.Elapsed.TotalSeconds - $last -ge 5) {
-                    $size = '{0:N1} MiB' -f ($received / 1MB)
-                    if ($total -gt 0) { $size += (' / {0:N1} MiB ({1:N1}%)' -f ($total / 1MB), (100.0 * $received / $total)) }
-                    Write-Host "  Downloaded $size; elapsed $($clock.Elapsed.ToString('hh\:mm\:ss'))"
-                    $last = $clock.Elapsed.TotalSeconds
-                }
-            }
-            if ($total -ge 0 -and $received -ne $total) { throw "Incomplete Flutter download: $received of $total bytes." }
-            Write-Host ('  Download complete: {0:N1} MiB.' -f ($received / 1MB))
-        } finally {
-            if ($null -ne $outputStream) { $outputStream.Dispose() }
-            if ($null -ne $inputStream) { $inputStream.Dispose() }
-            if ($null -ne $response) { $response.Dispose() }
-        }
+        $partialOwned = $true
+        Receive-DownloadFile -Uri $URL -Path $partial -TimeoutSec 120 -NoRedirect
+        Write-Host ('  Download complete: {0:N1} MiB.' -f ((Get-Item -LiteralPath $partial).Length / 1MB))
         Write-Host 'Verifying downloaded archive SHA-256...'
         if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $SHA256) { throw "SHA-256 mismatch: $URL" }
         [IO.File]::Move($partial,$Archive)
@@ -758,6 +882,7 @@ function Select-FlutterRelease($Catalog, $Requirements, [scriptblock] $CheckPins
     throw 'No official stable x64 Flutter release matches the locked SDK package pins. Review the upstream lockfile or choose an explicitly compatible SDK; no dependencies were upgraded.'
 }
 function Ensure-Flutter($Requirements, [string] $CacheRoot) {
+    $ProgressPreference = 'SilentlyContinue'
     Step 'Checking Flutter SDK installations'
     $candidates = @()
     if ($FlutterDir) { $candidates += (Get-FullPath $FlutterDir) }
@@ -1068,10 +1193,11 @@ function Ensure-VisualStudio($Requirements) {
         if (@(Get-VsInstances @('-all','-prerelease')).Count -gt 0) { throw 'Visual Studio is registered but no supported instance was found. No additional instance will be installed.' }
         if ($NoInstall -or $NoVisualStudioChanges) { throw 'Visual Studio is missing; installation is disabled.' }
         $bootstrapper = Join-Path ([IO.Path]::GetTempPath()) ('vs_buildtools_' + [guid]::NewGuid().ToString('N') + '.exe')
+        if (Test-Path -LiteralPath $bootstrapper) { throw 'Unexpected installer staging collision.' }
         try {
             Write-Host 'No registered compatible Visual Studio installation found. Installing required Build Tools.'
             Write-Host 'Downloading the official Microsoft Build Tools bootstrapper...'
-            Invoke-WebRequest -Uri 'https://aka.ms/vs/stable/vs_buildtools.exe' -OutFile $bootstrapper -UseBasicParsing
+            Receive-DownloadFile -Uri 'https://aka.ms/vs/stable/vs_buildtools.exe' -Path $bootstrapper
             Write-Host 'Verifying Microsoft Authenticode signature...'
             $signature = Get-AuthenticodeSignature -LiteralPath $bootstrapper
             $signer = if ($null -ne $signature.SignerCertificate) { $signature.SignerCertificate.Subject } else { '<none>' }
@@ -1210,12 +1336,11 @@ function Save-InnoDownload([string] $URL, [string] $Destination, [string] $Expec
     try {
         $file = $Destination
         if (-not (Test-Path -LiteralPath $Destination)) {
-            $partial = $Destination + '.' + [guid]::NewGuid().ToString('N') + '.partial'
-            if (Test-Path -LiteralPath $partial) { throw 'Unexpected download staging collision.' }
+            $partial = New-DownloadStagingPath $Destination
             $partialOwned = $true
             Write-Host "Downloading: $URL"
             Write-Host "Destination: $Destination"
-            Invoke-WebRequest -Uri $URL -OutFile $partial -UseBasicParsing -TimeoutSec 120
+            Receive-DownloadFile -Uri $URL -Path $partial -TimeoutSec 120
             $file = $partial
         } else { Write-Host "Verifying cached download: $Destination" }
         $item = Get-Item -LiteralPath $file -Force
@@ -1258,6 +1383,7 @@ function Find-InnoSetup([string] $CacheRoot) {
     return ($found | Sort-Object -Property @{Expression={$_.Version};Descending=$true},Path | Select-Object -First 1)
 }
 function Ensure-InnoSetup([string] $CacheRoot, [string] $Git) {
+    $ProgressPreference = 'SilentlyContinue'
     Step 'Checking Inno Setup compiler'
     $inno = Find-CachedInnoCompiler $CacheRoot
     if ($null -eq $inno) { $inno = Find-InnoSetup $CacheRoot }

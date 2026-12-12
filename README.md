@@ -1,10 +1,10 @@
 ![Nyrna — Tell games and apps it is nap time](./images/banner.png)
 
-# Nyrna Interactive Build Bootstrapper
+# Nyrna Build Bootstrapper
 
 ## Overview
 
-This repository provides `bootstrap_and_build_interactive.ps1`, a standalone, interactive PowerShell script designed to automate the [Nyrna](https://github.com/Merrit/nyrna) build process for 64-bit Windows, from obtaining the source code, preparing the build environment and installing missing dependencies to compiling the application and generating portable ZIP archives and Windows installers.
+This repository provides `nyrna_build_bootstrapper.ps1`, a standalone, interactive PowerShell script designed to automate the [Nyrna](https://github.com/Merrit/nyrna) build process for 64-bit Windows, from obtaining the source code, preparing the build environment and installing missing dependencies to compiling the application and generating portable ZIP archives and Windows installers.
 
 You can download and run the script on its own: it automatically clones the official Nyrna `main` branch if no local source checkout is available beside it. Alternatively, place it in an existing Nyrna repository root or one of its subdirectories, or specify `-RepoDir` to build that particular checkout.
 
@@ -44,6 +44,8 @@ See also my other [Build Bootstrapper projects](https://github.com/ElektroStudio
 - **Explicit source updates:** Reuses the standalone checkout by default. `-UpdateSource` fetches and fast-forwards a clean official clone without resetting, discarding changes or switching branches.
 
 ### Interactive build configuration
+
+Type the option number and press **Enter**. You can edit your choice before submitting it. For confirmation, type **Y** or **N** and press **Enter**. Empty or invalid input repeats the prompt. Enter **0** to exit.
 
 | Target | Output |
 | --- | --- |
@@ -99,6 +101,12 @@ Flutter controls which bundled CMake executable and generator family it invokes.
 - Generates the portable ZIP with the upstream `PORTABLE` marker beside `nyrna.exe`. The standard unpacked and installer bundles do not receive that marker. The installer uses the upstream `.iss` file with local version and output-path arguments, preserving its install identity and scope.
 - Publishes a new timestamped directory only after checking the expected artifacts and recording source revision, dependency hashes, toolchain details and SHA-256 output fingerprints in `build-info.txt`.
 
+### Download progress
+
+The script prefers `curl.exe` for the Flutter SDK, Microsoft Build Tools, Inno Setup and innounp-2. Its progress meter shows transfer speed and, when the total size is known, an estimated time remaining. If curl is unavailable, the script tries foreground BITS and then `Invoke-WebRequest` with its progress display disabled locally. A curl error is reported without restarting the transfer through another tool.
+
+Flutter downloads still reject redirects and require the published SHA-256. Build Tools, Inno Setup and innounp-2 retain their respective signature, SHA-256 and Git blob checks.
+
 ### Reliability and minimal side effects
 
 - Shows SDK selection, download byte counts and percentage when available, SHA-256 verification, ZIP validation/extraction progress with culture-aware thousands separators, SDK probing and publication. Reuses versioned Flutter SDKs, verified download archives and the Pub cache under `nyrna-toolchain/` by default. Honors an existing whitespace-free process `PUB_CACHE` outside source/output directories; rejects an explicitly configured incompatible path instead of overriding it. Uses its own cache only when `PUB_CACHE` is unset. The build snapshot itself is fresh on every run.
@@ -141,12 +149,12 @@ Git and Visual Studio do not need to be installed beforehand. Flutter and missin
 
 ### Option 1 — Run the standalone script (recommended)
 
-1. Download [`bootstrap_and_build_interactive.ps1`](bootstrap_and_build_interactive.ps1), or download this repository as a ZIP and extract it.
+1. Download [`nyrna_build_bootstrapper.ps1`](nyrna_build_bootstrapper.ps1), or download this repository as a ZIP and extract it.
 2. Save it to a writable folder such as `C:\Nyrna-Build-Bootstrapper`.
 3. Open a 64-bit Windows PowerShell console in that folder and run:
 
 ```powershell
-powershell.exe -NoProfile -File ".\bootstrap_and_build_interactive.ps1"
+powershell.exe -NoProfile -File ".\nyrna_build_bootstrapper.ps1"
 ```
 
 If Windows blocks a downloaded script, review its contents and use `Unblock-File` on that file if appropriate. Run an administrator console if Visual Studio needs to be installed or modified.
@@ -155,7 +163,7 @@ Select the desired target, review the configuration and select Y to proceed. The
 
 ```text
 Nyrna-Build-Bootstrapper/
-├── bootstrap_and_build_interactive.ps1
+├── nyrna_build_bootstrapper.ps1
 ├── nyrna/
 │   ├── .git/
 │   ├── pubspec.yaml
@@ -188,7 +196,7 @@ Temporary snapshots and staging directories are normally removed after the build
 ### Build a newer revision later
 
 ```powershell
-.\bootstrap_and_build_interactive.ps1 -UpdateSource
+.\nyrna_build_bootstrapper.ps1 -UpdateSource
 ```
 
 This update is fast-forward-only and requires a clean checkout on the official `main` branch. Divergent history and local changes are not discarded.
@@ -198,7 +206,7 @@ This update is fast-forward-only and requires a clean checkout on the official `
 Place the script in the root of your existing Nyrna checkout or an appropriate subdirectory, or specify the source path explicitly:
 
 ```powershell
-.\bootstrap_and_build_interactive.ps1 -RepoDir 'D:\Projects\nyrna'
+.\nyrna_build_bootstrapper.ps1 -RepoDir 'D:\Projects\nyrna'
 ```
 
 The original source is not cloned, fetched, pulled or switched. Build artifacts are generated only in the temporary snapshot and the separate distribution directory. Existing local changes are included, except for excluded generated directories and Git metadata.
@@ -206,25 +214,25 @@ The original source is not cloned, fetched, pulled or switched. Build artifacts 
 ### Unattended build
 
 ```powershell
-.\bootstrap_and_build_interactive.ps1 -Target Both -AssumeYes -NoPause
+.\nyrna_build_bootstrapper.ps1 -Target Both -AssumeYes -NoPause
 ```
 
 ### Use an existing toolchain without modifying Visual Studio
 
 ```powershell
-.\bootstrap_and_build_interactive.ps1 -Target Portable -NoVisualStudioChanges
+.\nyrna_build_bootstrapper.ps1 -Target Portable -NoVisualStudioChanges
 ```
 
 To select a particular instance, use its actual registered installation path:
 
 ```powershell
-.\bootstrap_and_build_interactive.ps1 -Target Portable -VisualStudioPath 'C:\Program Files\Microsoft Visual Studio\2022\Professional'
+.\nyrna_build_bootstrapper.ps1 -Target Portable -VisualStudioPath 'C:\Program Files\Microsoft Visual Studio\2022\Professional'
 ```
 
 ### Build with existing dependencies and run tests
 
 ```powershell
-.\bootstrap_and_build_interactive.ps1 -Target Unpacked -NoInstall -RunTests -AssumeYes -NoPause
+.\nyrna_build_bootstrapper.ps1 -Target Unpacked -NoInstall -RunTests -AssumeYes -NoPause
 ```
 
 This requires initialized compatible tools and all locked Dart packages in the selected Pub cache. Flutter engine initialization can still require network access.

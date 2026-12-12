@@ -18,3 +18,7 @@
 - Dispose locks and restore pushed locations. Clean only operation-owned paths, without following reparse points. Flutter plugin links can point into an external cache; do not reintroduce recursive PowerShell deletion of those trees. Preserve the primary error when cleanup fails and report cleanup warnings separately.
 - Keep `Step` headings with a blank line and `=== ... ===`, menu order and confirmation, aligned configuration, clear diagnostics, and one final pause. Do not force elevation when a complete toolchain is already available. Native WinGet output remains attached to its console; restore output encoding in `finally`.
 - No unrelated dependency migration, global package upgrades, hidden retries, broad redesign or weakened checks. Fix root causes with narrowly scoped recovery for verified recoverable conditions; document and test exceptions. For documentation-only changes, review links, contracts and synchronization without running provisioning or builds unnecessarily. Tests may extract function definitions through AST without executing the top-level script; runtime remains a single file.
+
+## Console input
+
+Read an entire line with `Read-Host`. Wait for Enter before acting on a menu selection or Y/N confirmation. Reject blank input and invalid or multiple choices. Never use a default or act on a single keystroke. Keep 0 as an explicit exit. Print one blank line after each response and avoid a second separator when a stage follows. Test the menu in a terminal, including editing a choice before pressing Enter.

@@ -42,7 +42,7 @@ Validate ISCC by a disposable compilation of a small payload with ISPP enabled; 
 
 ## Long-running Flutter provisioning
 
-Report catalog retrieval, selected SDK identity, archive URL and destination, periodic downloaded bytes and available percentage, SHA-256 verification, ZIP validation/extraction entry counts, SDK probe and publication. Reuse existing compatible tools and caches; never redownload for the sake of displaying progress. Preserve strict mode, trusted catalog hash validation, no-overwrite publication and ZIP path/link checks. Streaming uses a bounded read timeout and no redirects for the official archive URL; progress reflects completed work rather than a fabricated percentage.
+Report catalog retrieval, selected SDK identity, archive URL and destination, curl or BITS progress when available and final downloaded bytes, SHA-256 verification, ZIP validation/extraction entry counts, SDK probe and publication. Reuse existing compatible tools and caches; never redownload for the sake of displaying progress. Preserve strict mode, trusted catalog hash validation, no-overwrite publication and ZIP path/link checks. Streaming uses a bounded read timeout and no redirects for the official archive URL; progress reflects completed work rather than a fabricated percentage.
 
 ## Locked SDK package pin preflight
 
