@@ -21,18 +21,18 @@ See also my other [Build Bootstrapper projects](https://github.com/ElektroStudio
 ## Screenshots
 
 <p align="center">
-  <img src="./screenshots/01.png" width="48%" alt="01" />
-  <img src="./screenshots/02.png" width="48%" alt="02" />
+  <img src="./images/screenshot_01.png" width="48%" alt="01" />
+  <img src="./images/screenshot_02.png" width="48%" alt="02" />
 </p>
 
 <p align="center">
-  <img src="./screenshots/03.png" width="48%" alt="03" />
-  <img src="./screenshots/04.png" width="48%" alt="04" />
+  <img src="./images/screenshot_03.png" width="48%" alt="03" />
+  <img src="./images/screenshot_04.png" width="48%" alt="04" />
 </p>
 
 <p align="center">
-  <img src="./screenshots/05.png" width="48%" alt="05" />
-  <img src="./screenshots/06.png" width="48%" alt="06" />
+  <img src="./images/screenshot_05.png" width="48%" alt="05" />
+  <img src="./images/screenshot_06.png" width="48%" alt="06" />
 </p>
 
 ## Features
@@ -99,7 +99,7 @@ Flutter controls which bundled CMake executable and generator family it invokes.
 - Validates both dependency manifest hashes before publication, checks the generated Visual Studio/compiler/SDK selection and verifies required x64 executable and DLL headers, data files and assets.
 - Includes the upstream application's README, license and attribution files when present, as well as compatible app-local Visual C++ runtime DLLs.
 - Generates the portable ZIP with the upstream `PORTABLE` marker beside `nyrna.exe`. The standard unpacked and installer bundles do not receive that marker. The installer uses the upstream `.iss` file with local version and output-path arguments, preserving its install identity and scope.
-- Publishes a new timestamped directory only after checking the expected artifacts and recording source revision, dependency hashes, toolchain details and SHA-256 output fingerprints in `build-info.txt`.
+- In standalone mode or with `-DistDir`, publishes a new timestamped directory only after checking the expected artifacts and recording source revision, dependency hashes, toolchain details and SHA-256 output fingerprints in `build-info.txt`.
 
 ### Download progress
 
@@ -110,7 +110,7 @@ Flutter downloads still reject redirects and require the published SHA-256. Buil
 ### Reliability and minimal side effects
 
 - Shows SDK selection, download byte counts and percentage when available, SHA-256 verification, ZIP validation/extraction progress with culture-aware thousands separators, SDK probing and publication. Reuses versioned Flutter SDKs, verified download archives and the Pub cache under `nyrna-toolchain/` by default. Honors an existing whitespace-free process `PUB_CACHE` outside source/output directories; rejects an explicitly configured incompatible path instead of overriding it. Uses its own cache only when `PUB_CACHE` is unset. The build snapshot itself is fresh on every run.
-- Keeps generated source code, Flutter build files, plugin links and packaging files outside the original source checkout. Cleans operation-owned staging directories without following junctions or symbolic links into external caches. Does not remove previous distributions.
+- Keeps generated source code, Flutter build files, plugin links and packaging intermediates outside the original source checkout. Cleans operation-owned staging directories without following junctions or symbolic links into external caches. Does not remove previous distributions.
 - Uses exclusive per-source and per-toolchain locks, separate source/cache/output paths and unique staging locations. Refuses unsafe reparse-point paths and overlapping roots. The original source is not locked against unrelated editors or Git processes; avoid concurrent modifications during the snapshot.
 - Restores process-scoped environment variables, TLS settings and console encoding on exit. Package installation and normal Flutter cache initialization may modify user or system tool installations; no global PATH is deliberately rewritten by the bootstrapper.
 - Supports `-NoInstall` to stop Git, Flutter, Visual Studio, Inno Setup and Pub package provisioning. Uses an offline, enforced-lockfile Pub restore in this mode. Flutter may still initialize its tool/engine cache or download platform artifacts, so this is not a network sandbox or an offline guarantee.
@@ -121,7 +121,7 @@ Flutter downloads still reject redirects and require the published SHA-256. Buil
 | Parameter&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; | Description |
 | --- | --- |
 | `-RepoDir <path>` | Build an existing Nyrna checkout as-is. |
-| `-DistDir <path>` | Parent directory for timestamped output folders. Defaults to `nyrna-build` beside the source. |
+| `-DistDir <path>` | External timestamped output parent. Standalone default is `nyrna-build` beside the source. Existing checkout default is `output/` inside the source. |
 | `-BaseDir <path>` | Reusable toolchain/cache directory. Defaults to `nyrna-toolchain` beside the source. Paths must be whitespace-free; no automatic relocation. |
 | `-FlutterDir <path>` | Select an existing compatible, whitespace-free Flutter SDK root. |
 | `-FlutterVersion <version>` | Require an exact stable Flutter version compatible with upstream. |
@@ -139,13 +139,21 @@ Flutter downloads still reject redirects and require the published SHA-256. Buil
 
 - 64-bit Windows 10 version 1809 or newer, or Windows 11, on x64, with Windows PowerShell 5.1. The selected Flutter SDK and Visual Studio release must also support the host OS.
 - Visual Studio 2022 or newer supported by the selected Flutter SDK, with the required registered desktop C++ components. CMake 3.21 or newer is required by the bootstrapper's isolated toolchain configuration; the selected upstream minimum may be higher.
-- Writable, separate local source, toolchain and distribution directories. Short paths are recommended. The script directory, source, distribution, toolchain, explicit Flutter SDK and configured Pub cache paths must be whitespace-free. Paths containing command-shell metacharacters, reparse points or UNC roots are not supported.
+- Writable local source and distribution directories, with a separate toolchain cache. Short paths are recommended. The script directory, source, distribution, toolchain, explicit Flutter SDK and configured Pub cache paths must be whitespace-free. Paths containing command-shell metacharacters, reparse points or UNC roots are not supported.
 - Internet access for the initial source checkout, missing prerequisites and uncached packages/engine artifacts. WinGet provisioning requires a functional AppX/MSIX environment. Visual Studio installation or modification requires elevation; reuse of an already complete installation does not inherently require it.
 - Sufficient free disk space for the Flutter SDK, Dart package cache, source snapshot and compiled artifacts.
 
 Git and Visual Studio do not need to be installed beforehand. Flutter and missing Inno Setup compiler files are acquired in the selected toolchain cache; Inno Setup is never installed by the bootstrapper. No separate installation of PowerShell 7 or Dart is required. Flutter Windows desktop support must be enabled; it is enabled by default in current Flutter releases. If manually disabled in an existing SDK, enable it explicitly with `flutter config --enable-windows-desktop` before retrying.
 
 ## Usage
+
+### Checkout packages and ZIP extraction
+
+Existing checkouts receive validated packages in `output/`. The build runs in an isolated snapshot that excludes previous packages.
+
+Standalone builds and explicit `-DistDir` overrides keep their timestamped directories. In an existing checkout, the script backs up conflicting output names under `.previous-<id>` in each destination and attempts to restore them if publication fails. Unrelated files stay in place.
+
+Flutter and innounp ZIP extraction shows grouped entry counts and refreshes at most twice per second, plus completion. Recoverable errors trigger one `Expand-Archive` retry in an empty staging directory.
 
 ### Option 1 — Run the standalone script (recommended)
 
@@ -185,7 +193,7 @@ Nyrna-Build-Bootstrapper/
 
 Some Dart native hooks launch the Dart executable through the Windows command shell; an unquoted executable path containing spaces can fail even though PowerShell itself passes arguments correctly. To prevent a late failure, the bootstrapper rejects whitespace in its own directory, the resolved source, toolchain and distribution directories, explicit Flutter SDK paths (including `FLUTTER_ROOT` when used), and configured `PUB_CACHE` before provisioning. Discovered Flutter SDK candidates containing whitespace are reported and skipped. Normal system program locations (such as Visual Studio and Git under `Program Files`) are not subject to this project-path restriction.
 
-The default cache and distribution remain beside the source. **No automatic relocation, drive-root fallback, cache override, move, deletion, junction, drive alias or short-name conversion is performed.** Choose a whitespace-free location yourself before retrying. Existing caches and unrelated directories remain untouched.
+Standalone defaults keep the cache and distribution beside the source. **No automatic relocation, drive-root fallback, cache override, move, deletion, junction, drive alias or short-name conversion is performed.** Choose a whitespace-free location yourself before retrying. Existing caches and unrelated directories remain untouched.
 
 ### Portable Inno Setup compiler
 
@@ -209,7 +217,7 @@ Place the script in the root of your existing Nyrna checkout or an appropriate s
 .\nyrna_build_bootstrapper.ps1 -RepoDir 'D:\Projects\nyrna'
 ```
 
-The original source is not cloned, fetched, pulled or switched. Build artifacts are generated only in the temporary snapshot and the separate distribution directory. Existing local changes are included, except for excluded generated directories and Git metadata.
+The original source is not cloned, fetched, pulled or switched. Build intermediates remain in the temporary snapshot. Only validated packages and their build information are published to the destination. Existing local changes are included, except for excluded generated directories and Git metadata.
 
 ### Unattended build
 

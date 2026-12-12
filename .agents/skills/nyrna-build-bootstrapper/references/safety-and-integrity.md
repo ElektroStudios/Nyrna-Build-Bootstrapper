@@ -9,11 +9,11 @@
 
 ## Filesystem and concurrency
 
-- Original source, cached tools, external Pub caches and previous distributions are user-owned. Do not reset, clean, delete or overwrite them. Use disjoint normalized local source/cache/output paths, reject drive/UNC roots and reparse-point ancestors, and use directory-boundary-aware containment. Path lexical checks alone are not a complete security boundary against a hostile concurrent local process.
+- Original source, cached tools, external Pub caches and previous distributions are user-owned. Do not reset, clean, delete or overwrite them. Except for native checkout output, use disjoint normalized local source/cache/output paths, reject drive/UNC roots and reparse-point ancestors, and use directory-boundary-aware containment. Path lexical checks alone are not a complete security boundary against a hostile concurrent local process.
 - Acquire exclusive cache and per-source locks. Unique clone/snapshot/tool/download/publication staging names must belong to this operation; stage and validate before a no-overwrite move. Lock files may persist; lock handle ownership determines active use. Do not claim the source lock prevents unrelated editors or Git processes from modifying inputs during the snapshot.
 - The private snapshot must not include original `.git`, `.dart_tool`, stale build/output, `.flutter-plugins*` or `windows/flutter/ephemeral`. Include local source edits and ordinary untracked inputs. Reject reparse points in copied inputs instead of following them. Do not add a build output or temporary directory inside the original checkout.
 - `Remove-OwnedTree` uses an iterative, non-following traversal and removes directory junctions/symlinks themselves, not their targets. This is critical for Flutter-generated `.plugin_symlinks` referencing Pub cache packages. Do not replace it with unrestricted `Remove-Item -Recurse` on Windows PowerShell 5.1. Keep cleanup restricted to unique owned staging paths. A failed cleanup must surface a warning, not erase the primary error.
-- A published directory must be fresh, fully validated and never replace an existing timestamped output. Failed commands or stale executable presence are not success evidence.
+- An external publication directory must be fresh, fully validated and never replace an existing timestamped output. Failed commands or stale executable presence are not success evidence.
 
 ## Process and confidentiality
 

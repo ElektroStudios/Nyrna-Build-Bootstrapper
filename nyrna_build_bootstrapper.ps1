@@ -14,12 +14,13 @@
 .DESCRIPTION
     Builds a private snapshot of the official main branch or a selected checkout.
     Reuses compatible Flutter and Visual Studio tools, installs only missing
-    prerequisites, and publishes a new timestamped distribution after validation.
+    prerequisites, and publishes the distribution after validation.
     Does not publish releases or modify the original checkout's build files.
 .PARAMETER RepoDir
     Existing Nyrna checkout; no automatic source update.
 .PARAMETER DistDir
-    Parent of timestamped distributions; defaults to nyrna-build beside the source.
+    External timestamped output parent. Standalone default: nyrna-build.
+    Existing checkout default: output/.
 .PARAMETER BaseDir
     Reusable toolchain/cache directory; defaults to nyrna-toolchain beside the source.
     Project paths must not contain whitespace; no automatic relocation.
@@ -798,48 +799,102 @@ function Download-Verified([string] $URL, [string] $Archive, [string] $SHA256) {
         Write-Host 'Flutter archive SHA-256 verified.' -ForegroundColor Green
     } finally { if ($partialOwned -and (Test-Path -LiteralPath $partial)) { Remove-Item -LiteralPath $partial -Force } }
 }
-function Extract-VerifiedZip([string] $Archive, [string] $Destination, [string] $RequiredRoot = 'flutter', [string] $Label = 'Flutter SDK') {
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    Ensure-Directory $Destination
-    Write-Host "Validating $Label ZIP entries: $Archive"
-    $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
+function Expand-ToolZip([string] $Archive, [string] $Stage, [string] $RequiredRoot = '') {
+    $ProgressPreference = 'Continue'
+    $activity = 'Extracting ' + [IO.Path]::GetFileName($Archive)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    Add-Type -AssemblyName System.IO.Compression -ErrorAction Stop
+    $stream = [IO.File]::OpenRead($Archive)
+    $zip = $null
     try {
+        $zip = [IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Read,$true)
+        $total = $zip.Entries.Count
+        if (-not $total) { throw "Empty ZIP: $Archive" }
         $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-        $count = $zip.Entries.Count; $index = 0
-        $clock = [Diagnostics.Stopwatch]::StartNew(); $last = 0.0
+        $paths = [Collections.Generic.List[string]]::new($total)
+        $separator = [IO.Path]::DirectorySeparatorChar
+        $prefix = [IO.Path]::GetFullPath($Stage) + $separator
+        $attributesAvailable = $null -ne $zip.Entries[0].PSObject.Properties['ExternalAttributes']
+        Write-Progress -Id 31 -Activity $activity -Status ('Checking {0:N0} entries' -f $total) -PercentComplete 0
         foreach ($entry in $zip.Entries) {
-            $index++
-            if ($clock.Elapsed.TotalSeconds - $last -ge 5 -or $index -eq $count) {
-                Write-Host ('  Validated {0:N0} / {1:N0} ZIP entries...' -f $index,$count)
-                $last = $clock.Elapsed.TotalSeconds
+            $name = $entry.FullName.Replace('\','/')
+            $directory = $name.EndsWith('/')
+            if (($RequiredRoot -and -not $name.StartsWith($RequiredRoot + '/',[StringComparison]::OrdinalIgnoreCase)) -or $name -match '(^/|//|[\x00-\x1f:<>|?*"]|[ .](/|$)|(^|/)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|/|$))' -or
+                -not $name -or ($directory -and $entry.Length) -or
+                ($attributesAvailable -and (($entry.ExternalAttributes -band 0x400) -or
+                    (($entry.ExternalAttributes -shr 16) -band 0xF000) -eq 0xA000))) {
+                throw "Unsafe ZIP entry: $name"
             }
-            $name = $entry.FullName.Replace('/','\')
-            if (($RequiredRoot -and -not $name.StartsWith($RequiredRoot + '\',[StringComparison]::OrdinalIgnoreCase)) -or -not $name -or $name -match '(^|\\)\.\.?($|\\)|:|[<>|?*"]|(^|\\)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|\\|$)|(^|\\)[^\\]*[ .](\\|$)' -or [IO.Path]::IsPathRooted($name)) { throw "Unsafe ZIP entry: $name" }
-            $path = [IO.Path]::GetFullPath((Join-Path $Destination $name))
-            if (-not (Test-Within $path $Destination)) { throw "ZIP path escape: $name" }
-            if (-not $seen.Add($path.TrimEnd('\'))) { throw "Duplicate ZIP entry: $name" }
-            # ExternalAttributes is not exposed by every .NET Framework version.
-            if ($entry.PSObject.Properties['ExternalAttributes'] -and (($entry.ExternalAttributes -shr 16) -band 0xF000) -eq 0xA000) { throw "Symbolic link in archive: $name" }
+            $path = [IO.Path]::GetFullPath($prefix + $name.Replace([char]'/',$separator))
+            if (-not $path.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -or
+                -not $seen.Add($path.TrimEnd($separator))) { throw "Unsafe or duplicate ZIP entry: $name" }
+            $paths.Add($path)
         }
-        Write-Host ('Extracting {0} ({1:N0} ZIP entries) to: {2}' -f $Label,$count,$Destination)
-        $index = 0; $clock.Restart(); $last = 0.0
-        foreach ($entry in $zip.Entries) {
-            $path = [IO.Path]::GetFullPath((Join-Path $Destination $entry.FullName.Replace('/','\')))
-            if ($entry.FullName.EndsWith('/') -or $entry.FullName.EndsWith('\')) {
-                if ($entry.Length -ne 0) { throw "Invalid directory entry: $($entry.FullName)" }
-                [void][IO.Directory]::CreateDirectory($path)
-            } else {
-                [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
-                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$path,$false)
+        New-Item -ItemType Directory -Path $Stage -ErrorAction Stop | Out-Null
+        try {
+            Expand-ZipEntries $zip $paths $activity
+        } catch {
+            $cause = $_.Exception.GetBaseException()
+            if ($cause -is [OperationCanceledException] -or $cause -is [Management.Automation.PipelineStoppedException] -or
+                $cause -is [IO.InvalidDataException] -or $cause -is [UnauthorizedAccessException] -or
+                $cause -is [Security.SecurityException] -or $cause -is [IO.PathTooLongException] -or
+                ($cause.HResult -band 65535) -in @(39,112)) { throw }
+            Write-Warning ".NET extraction failed: $($cause.Message). Retrying with Expand-Archive."
+            [IO.Directory]::Delete($Stage,$true)
+            New-Item -ItemType Directory -Path $Stage -ErrorAction Stop | Out-Null
+            Write-Progress -Id 31 -Activity $activity -Status 'Retrying with Expand-Archive' -PercentComplete -1
+            & {
+                $ProgressPreference = 'SilentlyContinue'
+                Expand-Archive -LiteralPath $Archive -DestinationPath $Stage -ErrorAction Stop
             }
-            $index++
-            if ($clock.Elapsed.TotalSeconds - $last -ge 5 -or $index -eq $count) {
-                Write-Host ('  Extracted {0:N0} / {1:N0} entries ({2:N1}%)' -f $index,$count,(100.0 * $index / $count))
-                $last = $clock.Elapsed.TotalSeconds
+            # Older module versions can skip entries. Check the complete retry.
+            for ($i = 0; $i -lt $total; $i++) {
+                $path = $paths[$i]
+                if ($path.EndsWith([string]$separator)) {
+                    [void][IO.Directory]::CreateDirectory($path)
+                } elseif (-not [IO.File]::Exists($path) -or [IO.FileInfo]::new($path).Length -ne $zip.Entries[$i].Length) {
+                    throw "Incomplete Expand-Archive output: $path"
+                }
             }
         }
-    } finally { $zip.Dispose() }
+        Write-Host ('Extracted {0:N0} entries in {1:N1} s.' -f $total,$clock.Elapsed.TotalSeconds)
+    } finally {
+        if ($null -ne $zip) { $zip.Dispose() }
+        $stream.Dispose()
+        Write-Progress -Id 31 -Activity $activity -Completed
+    }
 }
+
+function Expand-ZipEntries($Zip, $Paths, [string] $Activity) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
+    $total = $Zip.Entries.Count
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $parents = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $done = 0
+    foreach ($entry in $Zip.Entries) {
+        $path = $Paths[$done]
+        if ($path.EndsWith([string][IO.Path]::DirectorySeparatorChar)) {
+            [void][IO.Directory]::CreateDirectory($path)
+        } else {
+            $parent = [IO.Path]::GetDirectoryName($path)
+            if ($parents.Add($parent)) { [void][IO.Directory]::CreateDirectory($parent) }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$path,$false)
+        }
+        $done++
+        if ($timer.ElapsedMilliseconds -ge 500 -or $done -eq $total) {
+            $percent = [Math]::Floor(100.0 * $done / $total)
+            Write-Progress -Id 31 -Activity $Activity -Status ('{0}% ({1:N0} / {2:N0} entries)' -f $percent,$done,$total) -PercentComplete $percent
+            $timer.Restart()
+        }
+    }
+}
+
+function Extract-VerifiedZip([string] $Archive, [string] $Destination, [string] $RequiredRoot = 'flutter', [string] $Label = 'Flutter SDK') {
+    Assert-SafeDirectory $Destination
+    Write-Host "Extracting $Label to $Destination"
+    Expand-ToolZip $Archive $Destination $RequiredRoot
+}
+
 # The release catalog includes historical records with different schemas.
 # Normalize only supported candidates; never infer missing SDK versions or hashes.
 function Select-FlutterRelease($Catalog, $Requirements, [scriptblock] $CheckPins) {
@@ -1431,6 +1486,53 @@ function Ensure-InnoSetup([string] $CacheRoot, [string] $Git) {
         return $inno
     } finally { if (Test-Path -LiteralPath $stage) { Remove-OwnedTree $stage } }
 }
+function Resolve-BuildOutput([string] $SourceRoot, [string] $Parent, [bool] $Standalone, [string] $Override) {
+    if ($Override) { return [pscustomobject]@{ InCheckout=$false; Path=(Get-FullPath $Override) } }
+    if ($Standalone) { return [pscustomobject]@{ InCheckout=$false; Path=(Join-Path $Parent 'nyrna-build') } }
+    return [pscustomobject]@{ InCheckout=$true; Path=(Join-Path $SourceRoot 'output') }
+}
+
+# Only move validated, staged artifacts. Never clean the checkout's output
+# directory. Preserve colliding names and roll the batch back on failure.
+function Publish-CheckoutFiles([string] $Stage, [string] $Directory) {
+    $id = '.previous-' + [guid]::NewGuid().ToString('N')
+    $moves = [Collections.Generic.Stack[object]]::new()
+    $backups = @{}
+    try {
+        foreach ($item in @(Get-ChildItem -LiteralPath $Stage -Force)) {
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Unexpected link: $($item.FullName)" }
+            $folder = $Directory
+            Assert-SafeDirectory $folder
+            [void][IO.Directory]::CreateDirectory($folder)
+            $dest = Join-Path $folder $item.Name
+            if (Test-Path -LiteralPath $dest) {
+                $prior = Get-Item -LiteralPath $dest -Force
+                if ($prior.PSIsContainer -ne $item.PSIsContainer -or ($prior.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    throw "Incompatible output path: $dest"
+                }
+                if (-not $backups.ContainsKey($folder)) {
+                    $backups[$folder] = Join-Path $folder $id
+                    New-Item -ItemType Directory -Path $backups[$folder] -ErrorAction Stop | Out-Null
+                }
+                $saved = Join-Path $backups[$folder] $item.Name
+                if ($item.PSIsContainer) { [IO.Directory]::Move($dest,$saved) } else { [IO.File]::Move($dest,$saved) }
+                $moves.Push(@{ From=$saved; To=$dest; Folder=$item.PSIsContainer })
+            }
+            if ($item.PSIsContainer) { [IO.Directory]::Move($item.FullName,$dest) } else { [IO.File]::Move($item.FullName,$dest) }
+            $moves.Push(@{ From=$dest; To=$item.FullName; Folder=$item.PSIsContainer })
+        }
+    } catch {
+        while ($moves.Count) {
+            $move = $moves.Pop()
+            try {
+                if ($move.Folder) { [IO.Directory]::Move($move.From,$move.To) } else { [IO.File]::Move($move.From,$move.To) }
+            } catch { Write-Warning "Could not restore $($move.To) from $($move.From): $($_.Exception.Message)" }
+        }
+        throw
+    }
+    foreach ($backup in $backups.Values) { Write-Host "Previous files: $backup" }
+}
+
 function New-SourceSnapshot([string] $Source, [string] $Destination, [switch] $IncludeGenerated) {
     # Copy local modifications and untracked source inputs, not VCS metadata or
     # known generated directories. Refuse links rather than following them.
@@ -1445,7 +1547,7 @@ function New-SourceSnapshot([string] $Source, [string] $Destination, [switch] $I
             if (-not $IncludeGenerated -and $current.IsRoot -and (($entry.PSIsContainer -and $entry.Name -in $skipRootDirs) -or (-not $entry.PSIsContainer -and $entry.Name -in $skipRootFiles))) { continue }
             if (-not $IncludeGenerated -and $entry.Name -eq '.git') { continue }
             $relative = if ($current.Relative) { Join-Path $current.Relative $entry.Name } else { $entry.Name }
-            if (-not $IncludeGenerated -and $relative -eq 'windows\flutter\ephemeral') { continue }
+            if (-not $IncludeGenerated -and $relative.Replace('\','/') -eq 'windows/flutter/ephemeral') { continue }
             if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Source contains a reparse point; refusing to follow it: $($entry.FullName)" }
             $targetPath = Join-Path $current.To $entry.Name
             if ($entry.PSIsContainer) { $pending.Push([pscustomobject]@{ From=$entry.FullName; To=$targetPath; IsRoot=$false; Relative=$relative }) }
@@ -1510,7 +1612,9 @@ try {
     if ($env:FLUTTER_ROOT -and -not $FlutterDir) { Assert-BuildPathWhitespaceFree (Get-FullPath $env:FLUTTER_ROOT) 'FLUTTER_ROOT' }
     $configuredPubCache = $env:PUB_CACHE
     $pubCache = Resolve-PubCachePath $base $configuredPubCache
-    $dist = if ($DistDir) { Get-FullPath $DistDir } else { Join-Path $parent 'nyrna-build' }
+    $layout = Resolve-BuildOutput $source $parent $standalone $DistDir
+    $checkoutOutput = $layout.InCheckout
+    $dist = $layout.Path
     Assert-BuildPathWhitespaceFree $source 'Source (-RepoDir)'
     Assert-BuildPathWhitespaceFree $dist 'Distribution (-DistDir)'
     foreach ($path in @($source,$base,$dist)) {
@@ -1518,6 +1622,7 @@ try {
         if ($path -eq [IO.Path]::GetPathRoot($path)) { throw "A drive root cannot be used as a source, cache or distribution directory: $path" }
     }
     foreach ($pair in @(@($source,$base),@($source,$dist),@($base,$dist))) {
+        if ($checkoutOutput -and $pair[0] -eq $source -and $pair[1] -eq $dist) { continue }
         if ((Test-Within $pair[0] $pair[1]) -or (Test-Within $pair[1] $pair[0])) { throw "Source, cache and distribution directories must be disjoint: $($pair -join ' / ')" }
     }
     if ($standalone -and (Test-Path -LiteralPath $source) -and -not (Test-Source $source)) { throw "Standalone destination already exists and is not complete: $source. Move it aside manually." }
@@ -1647,12 +1752,17 @@ try {
         if ($null -ne $inno) { $metadata += "Inno Setup: $($inno.Version)" }
         foreach ($file in @(Get-ChildItem -LiteralPath $publishStage -File -Recurse | Sort-Object FullName)) {
             $relative = $file.FullName.Substring($publishStage.Length + 1)
-            $metadata += "$((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash)  $relative ($($file.Length) bytes)"
+            $metadata += "$((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash)  $relative ($($file.Length.ToString('N0')) bytes)"
         }
         [IO.File]::WriteAllLines((Join-Path $publishStage 'build-info.txt'),[string[]]$metadata,[Text.UTF8Encoding]::new($false))
-        $final = Join-Path $dist ("$($requirements.Version)-$script:SelectedTarget-" + (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss-fff'))
-        if (Test-Path -LiteralPath $final) { throw "Distribution already exists: $final" }
-        [IO.Directory]::Move($publishStage,$final); $publishStage = ''
+        if ($checkoutOutput) {
+            Publish-CheckoutFiles $publishStage $dist
+            $final = $dist
+        } else {
+            $final = Join-Path $dist ("$($requirements.Version)-$script:SelectedTarget-" + (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss-fff'))
+            if (Test-Path -LiteralPath $final) { throw "Distribution already exists: $final" }
+            [IO.Directory]::Move($publishStage,$final); $publishStage = ''
+        }
         Step 'Build completed successfully'
         Write-Host "Output: $final" -ForegroundColor Green
         $exitCode = 0

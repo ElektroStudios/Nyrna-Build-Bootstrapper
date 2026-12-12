@@ -14,7 +14,7 @@ The repository owns `nyrna_build_bootstrapper.ps1`, not the upstream Nyrna appli
 
 Source resolution is based on explicit `-RepoDir`, then a valid enclosing source root from `$PSScriptRoot`, then a managed `nyrna` child beside the script. Never implicitly select the caller's working directory. Standalone origin/branch checks apply only to managed standalone mode. Explicit or in-tree sources are built as-is, including local modifications, without branch switching or automatic updates. A private snapshot omits known generated paths and VCS metadata; do not compile inside the original source.
 
-Menu: 1 Portable, 2 Installer, 3 Both, 4 Unpacked, 0 Exit. No implicit default. Confirmation precedes source acquisition and provisioning. Unattended operation requires explicit `-Target` and `-AssumeYes`; `-NoPause` suppresses only the final pause. Cancellation exits successfully without provisioning. Failed native commands exit nonzero. The expected distribution directory is `<version>-<target>-<timestamp>` under `-DistDir` (default `nyrna-build` beside source). `-BaseDir` defaults to sibling `nyrna-toolchain` without any fallback. Reject whitespace in the script directory, source, cache, distribution, explicitly selected SDK and configured Pub cache before provisioning. Roots must be disjoint. A fresh validated output must not overwrite an earlier distribution.
+Menu: 1 Portable, 2 Installer, 3 Both, 4 Unpacked, 0 Exit. No implicit default. Confirmation precedes source acquisition and provisioning. Unattended operation requires explicit `-Target` and `-AssumeYes`; `-NoPause` suppresses only the final pause. Cancellation exits successfully without provisioning. Failed native commands exit nonzero. The external distribution directory is `<version>-<target>-<timestamp>` under `-DistDir` (default `nyrna-build` beside source). `-BaseDir` defaults to sibling `nyrna-toolchain` without any fallback. Reject whitespace in the script directory, source, cache, distribution, explicitly selected SDK and configured Pub cache before provisioning. Keep all roots disjoint except for the checkout output directory. A fresh validated output must not overwrite an earlier distribution.
 
 - Portable: `Nyrna-Windows-Portable.zip`, complete Flutter bundle with `PORTABLE` marker.
 - Installer: `Nyrna-Windows-Installer.exe`, produced by the selected upstream Inno Setup script; no portable marker.
@@ -27,3 +27,13 @@ Menu: 1 Portable, 2 Installer, 3 Both, 4 Unpacked, 0 Exit. No implicit default. 
 ## Dependency scope
 
 Actual pipeline: Git, WinGet if needed, compatible stable Flutter with its bundled Dart, registered MSVC and bundled CMake, complete Windows SDK, app-local VC runtime, locked Pub packages and Inno Setup only for Installer/Both. No Android SDK, Java, Qt, GCC/MinGW, WinLibs, LLVM, WiX, .NET SDK, UPX or Python provisioning unless a future upstream change explicitly establishes a new requirement. Do not import unrelated dependencies from sibling bootstrappers. The selected local revision defines applicable pins.
+
+## Output, dependencies and verification
+
+Publish validated packages to output in existing checkouts. Continue building from an isolated snapshot that excludes previous packages.
+
+Standalone builds and explicit `-DistDir` overrides keep their timestamped directories. In an existing checkout, the script backs up conflicting output names under `.previous-<id>` in each destination and attempts to restore them if publication fails. Unrelated files stay in place.
+
+Extract Flutter and innounp ZIP files with throttled progress and grouped entry counts. Retry eligible extraction failures with Expand-Archive in a clean stage.
+
+Use regional grouping for displayed counts and sizes. Keep versions, checksums, identifiers and machine inputs literal. Run the offline scripts in `tests/` individually with `-NoProfile` (`Test-Bootstrapper.ps1`, `Test-Downloads.ps1`, `Test-Extraction.ps1`, `Test-Menu.ps1`, `Test-Output.ps1`).
