@@ -84,6 +84,19 @@ $publishStage = ''
 $exitCode = 1
 $cancelled = $false
 
+function Get-BootstrapperRoot([string] $ScriptDirectory) {
+    # Recognize the repository layout without treating every folder named src as a checkout.
+    $directory = [IO.DirectoryInfo]::new($ScriptDirectory)
+    if ($directory.Name -ieq 'src' -and $directory.Parent) {
+        $parent = $directory.Parent.FullName
+        if ((Test-Path -LiteralPath (Join-Path $parent 'tests') -PathType Container) -and
+            (Test-Path -LiteralPath (Join-Path $parent 'README.md') -PathType Leaf)) {
+            return $parent
+        }
+    }
+    return $directory.FullName
+}
+
 # Read a complete line so users can edit the choice before pressing Enter.
 function Read-MenuChoice([string] $Prompt, [string[]] $Allowed) {
     while ($true) {
@@ -1605,12 +1618,13 @@ try {
     if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'A 64-bit Windows x64 PowerShell process is required.' }
     if ([Environment]::OSVersion.Version.Build -lt 17763) { throw 'Windows 10 version 1809 or newer is required.' }
     if ($AssumeYes -and -not $Target) { throw '-AssumeYes requires an explicit -Target.' }
-    Assert-BuildPathWhitespaceFree (Get-FullPath $PSScriptRoot) 'Script directory'
+    $bootstrapRoot = Get-BootstrapperRoot $PSScriptRoot
+    Assert-BuildPathWhitespaceFree (Get-FullPath $bootstrapRoot) 'Script directory'
     $script:SelectedTarget = Select-Target
     if (-not $script:SelectedTarget) { $cancelled = $true; $exitCode = 0; return }
-    $local = if ($RepoDir) { Get-FullPath $RepoDir } else { Find-SourceRoot $PSScriptRoot }
+    $local = if ($RepoDir) { Get-FullPath $RepoDir } else { Find-SourceRoot $bootstrapRoot }
     $standalone = -not $local
-    $source = if ($standalone) { Join-Path $PSScriptRoot 'nyrna' } else { $local }
+    $source = if ($standalone) { Join-Path $bootstrapRoot 'nyrna' } else { $local }
     $source = Get-FullPath $source
     if (-not $standalone -and -not (Test-Source $source)) { throw "Not a complete Nyrna checkout: $source" }
     if (-not $standalone -and $UpdateSource) { throw '-UpdateSource applies only to the managed standalone checkout.' }

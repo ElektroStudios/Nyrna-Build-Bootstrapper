@@ -6,7 +6,7 @@
 param()
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$path = Join-Path (Split-Path -Parent $PSScriptRoot) 'nyrna_build_bootstrapper.ps1'
+$path = Join-Path (Split-Path -Parent $PSScriptRoot) 'src/nyrna_build_bootstrapper.ps1'
 $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($path,[ref]$tokens,[ref]$errors)
 if (@($errors).Count -gt 0) { throw ($errors | Out-String) }

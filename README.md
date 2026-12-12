@@ -4,7 +4,7 @@
 
 ## Overview
 
-This repository provides `nyrna_build_bootstrapper.ps1`, a standalone, interactive PowerShell script designed to automate the [Nyrna](https://github.com/Merrit/nyrna) build process for 64-bit Windows, from obtaining the source code, preparing the build environment and installing missing dependencies to compiling the application and generating portable ZIP archives and Windows installers.
+This repository provides [`src/nyrna_build_bootstrapper.ps1`](src/nyrna_build_bootstrapper.ps1), a standalone, interactive PowerShell script designed to automate the [Nyrna](https://github.com/Merrit/nyrna) build process for 64-bit Windows, from obtaining the source code, preparing the build environment and installing missing dependencies to compiling the application and generating portable ZIP archives and Windows installers.
 
 You can download and run the script on its own: it automatically clones the official Nyrna `main` branch if no local source checkout is available beside it. Alternatively, place it in an existing Nyrna repository root or one of its subdirectories, or specify `-RepoDir` to build that particular checkout.
 
@@ -157,13 +157,19 @@ Flutter and innounp ZIP extraction shows grouped entry counts and refreshes at m
 
 ### Option 1 — Run the standalone script (recommended)
 
-1. Download [`nyrna_build_bootstrapper.ps1`](nyrna_build_bootstrapper.ps1), or download this repository as a ZIP and extract it.
-2. Save it to a writable folder such as `C:\Nyrna-Build-Bootstrapper`.
-3. Open a 64-bit Windows PowerShell console in that folder and run:
+**Full repository** — Clone or extract this repository to a writable path without spaces, such as `C:\Nyrna-Build-Bootstrapper`. Open a 64-bit Windows PowerShell console in the repository root and run
+
+```powershell
+powershell.exe -NoProfile -File ".\src\nyrna_build_bootstrapper.ps1"
+```
+
+**Single file** — Download [`nyrna_build_bootstrapper.ps1`](https://raw.githubusercontent.com/ElektroStudios/Nyrna-Build-Bootstrapper/main/src/nyrna_build_bootstrapper.ps1) and run this command from the folder containing the file
 
 ```powershell
 powershell.exe -NoProfile -File ".\nyrna_build_bootstrapper.ps1"
 ```
+
+The examples below use the repository layout. For a separate download, omit `src\` from the script path. In a full clone or ZIP, the script recognizes the root by its README and `tests/` directory. Generated files keep their previous locations outside `src/`. A separate download uses its own folder as the starting point.
 
 If Windows blocks a downloaded script, review its contents and use `Unblock-File` on that file if appropriate. Run an administrator console if Visual Studio needs to be installed or modified.
 
@@ -171,7 +177,8 @@ Select the desired target, review the configuration and select Y to proceed. The
 
 ```text
 Nyrna-Build-Bootstrapper/
-├── nyrna_build_bootstrapper.ps1
+├── src/
+│   └── nyrna_build_bootstrapper.ps1
 ├── nyrna/
 │   ├── .git/
 │   ├── pubspec.yaml
@@ -204,7 +211,7 @@ Temporary snapshots and staging directories are normally removed after the build
 ### Build a newer revision later
 
 ```powershell
-.\nyrna_build_bootstrapper.ps1 -UpdateSource
+.\src\nyrna_build_bootstrapper.ps1 -UpdateSource
 ```
 
 This update is fast-forward-only and requires a clean checkout on the official `main` branch. Divergent history and local changes are not discarded.
@@ -214,7 +221,7 @@ This update is fast-forward-only and requires a clean checkout on the official `
 Place the script in the root of your existing Nyrna checkout or an appropriate subdirectory, or specify the source path explicitly:
 
 ```powershell
-.\nyrna_build_bootstrapper.ps1 -RepoDir 'D:\Projects\nyrna'
+.\src\nyrna_build_bootstrapper.ps1 -RepoDir 'D:\Projects\nyrna'
 ```
 
 The original source is not cloned, fetched, pulled or switched. Build intermediates remain in the temporary snapshot. Only validated packages are published to the checkout output directory. Existing local changes are included, except for excluded generated directories and Git metadata.
@@ -222,25 +229,25 @@ The original source is not cloned, fetched, pulled or switched. Build intermedia
 ### Unattended build
 
 ```powershell
-.\nyrna_build_bootstrapper.ps1 -Target Both -AssumeYes -NoPause
+.\src\nyrna_build_bootstrapper.ps1 -Target Both -AssumeYes -NoPause
 ```
 
 ### Use an existing toolchain without modifying Visual Studio
 
 ```powershell
-.\nyrna_build_bootstrapper.ps1 -Target Portable -NoVisualStudioChanges
+.\src\nyrna_build_bootstrapper.ps1 -Target Portable -NoVisualStudioChanges
 ```
 
 To select a particular instance, use its actual registered installation path:
 
 ```powershell
-.\nyrna_build_bootstrapper.ps1 -Target Portable -VisualStudioPath 'C:\Program Files\Microsoft Visual Studio\2022\Professional'
+.\src\nyrna_build_bootstrapper.ps1 -Target Portable -VisualStudioPath 'C:\Program Files\Microsoft Visual Studio\2022\Professional'
 ```
 
 ### Build with existing dependencies and run tests
 
 ```powershell
-.\nyrna_build_bootstrapper.ps1 -Target Unpacked -NoInstall -RunTests -AssumeYes -NoPause
+.\src\nyrna_build_bootstrapper.ps1 -Target Unpacked -NoInstall -RunTests -AssumeYes -NoPause
 ```
 
 This requires initialized compatible tools and all locked Dart packages in the selected Pub cache. Flutter engine initialization can still require network access.

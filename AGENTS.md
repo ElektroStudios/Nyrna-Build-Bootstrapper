@@ -23,3 +23,7 @@ If the preferred copy is unavailable, use the identical alternative. Never load 
 - Keep original upstream source files, generated code and build output separate. Build an operation-owned snapshot that includes local source edits while excluding known generated paths. Preserve the upstream lockfile and Inno Setup script; use only the selected source's build commands. Do not invoke the upstream release publisher or delete its output directory. Never follow Flutter plugin junctions into shared caches during cleanup.
 - Keep process environment changes scoped and restored, temporary files operation-owned and native exit codes explicit. Validate fresh artifacts, the portable marker and runtime files. Do not claim real Windows tests that were not observed.
 - Keep README and both skill trees consistent with actual behavior. Do not commit, push, tag, publish, release or change version without explicit authorization. Deliver a ZIP when requested; both skill copies must be byte-identical.
+
+## Repository layout
+
+Maintain the standalone entry point at `src/nyrna_build_bootstrapper.ps1`. Keep `tests/` at the root and run the PowerShell tests from there. Preserve the existing source, cache and output locations when changing script paths.

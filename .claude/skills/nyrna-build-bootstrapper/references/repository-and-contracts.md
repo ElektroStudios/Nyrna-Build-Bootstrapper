@@ -2,7 +2,7 @@
 
 ## Scope and actual baseline
 
-The repository owns `nyrna_build_bootstrapper.ps1`, not the upstream Nyrna application. It automates source acquisition, prerequisite provisioning, Dart/Flutter compilation for Windows, and portable/installer/unpacked deployment. The script is a self-contained distributable file. Agent instructions and the test harness are not required at runtime. Use English throughout.
+The repository owns `src/nyrna_build_bootstrapper.ps1`, not the upstream Nyrna application. It automates source acquisition, prerequisite provisioning, Dart/Flutter compilation for Windows, and portable/installer/unpacked deployment. The script is a self-contained distributable file. Agent instructions and the test harness are not required at runtime. Use English throughout.
 
 - Repository: https://github.com/ElektroStudios/Nyrna-Build-Bootstrapper
 - Upstream: https://github.com/Merrit/nyrna.git, branch `main` for managed standalone acquisition.
@@ -41,3 +41,7 @@ Use regional grouping for displayed counts and sizes. Keep versions, checksums, 
 ## Git working tree
 
 Keep bootstrapper reports, backups and private packaging stages outside the upstream checkout. Never edit upstream Git ignore rules, index or tracked files to hide generated artifacts. Compare Git status before and after a repeated build, including untracked files. Preserve pre-existing changes and recovery files. Keep validated Nyrna packages under output and build from an isolated snapshot. Save reports and displaced artifacts in the sibling nyrna-build directory. Verify Git status, collisions and rollback in an isolated checkout. Run `tests/Test-GitStatus.ps1` with Git available.
+
+## Repository layout
+
+Keep `src/nyrna_build_bootstrapper.ps1` self-contained and keep `tests/` at the repository root. Update README links, test paths and `.sonarcloud.properties` together. Run `tests/Test-Layout.ps1` after layout changes. Preserve the root working directories for full checkouts and the script directory for individual downloads, including standalone folders named `src`. Preserve the release asset filename.
