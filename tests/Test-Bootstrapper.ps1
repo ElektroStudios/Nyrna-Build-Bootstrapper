@@ -223,6 +223,7 @@ sdks:
     Assert-Throws { Repair-LockedGitRef 'unused-git.exe' $fixture $gitRecords[0] } 'disabled by -NoInstall' 'NoInstall prohibits exact Git fetch fallback'
     $NoInstall = $false
     # Verify a safe ZIP with nested entries and rejection of traversal before extraction.
+    Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $testZip = Join-Path $fixture 'valid-sdk.zip'
     $zip = [IO.Compression.ZipFile]::Open($testZip,[IO.Compression.ZipArchiveMode]::Create)
