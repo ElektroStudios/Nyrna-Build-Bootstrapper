@@ -12,7 +12,7 @@ I wanted to build Nyrna from the latest commits without having to wait for anoth
 
 Rather than manually setting up Flutter and Dart, resolving the Windows native toolchain and running the individual build commands, this script aims to provide a convenient, repeatable build experience while keeping generated files and previous distributions separate from the source checkout.
 
-See also my other [Build Bootstrapper projects](https://github.com/ElektroStudios?tab=repositories&q=Build-Bootstrapper) for a similar approach to Windows build automation.
+See also my other [Build Bootstrapper projects](https://github.com/ElektroStudios?tab=repositories&q=Bootstrapper&type=public&sort=name) for a similar approach to Windows build automation.
 
 ## Screenshots
 
