@@ -25,7 +25,7 @@ Reject whitespace in script/source/cache/distribution/explicit SDK/configured Pu
 
 ## Windows download transport
 
-Use `Receive-DownloadFile` for direct HTTPS transfers. Prefer System32 `curl.exe`. Only unelevated processes may search PATH if that copy is missing. Keep `--disable` first, disable globbing, restrict curl redirects to HTTPS and pass the output leaf in its parent working directory. Keep the native meter attached to the console. Limit curl to two transient retries and detect stalls without imposing a short deadline on large files. Report nonzero exit codes without switching transports.
+Use `Receive-DownloadFile` for direct HTTPS transfers. Prefer System32 `curl.exe`. Only unelevated processes may search PATH if that copy is missing. Keep `--disable` first, disable globbing, restrict curl redirects to HTTPS and pass the output leaf in its parent working directory. Keep the native meter attached to the console. Limit curl to two transient retries and detect stalls without imposing a short deadline on large files. Report nonzero exit codes and switch transports only for recognized recoverable failures.
 
 When curl is unavailable or reports a recoverable transfer error, try foreground BITS for public files. Poll real byte counts, bound inactivity and clean up only the owned job. Propagate cancellation. If BITS is missing or fails, remove any owned partial file before using `Invoke-WebRequest -UseBasicParsing` with local progress suppression. Keep metadata parsing separate. Never change profiles, bypass integrity checks, replace existing caches or intercept package manager downloads.
 

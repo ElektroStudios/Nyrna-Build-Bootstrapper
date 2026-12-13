@@ -66,6 +66,7 @@ param(
     [switch] $AssumeYes,
     [switch] $NoPause
 )
+$script:CurrentBuildStep = 'Initial checks'
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -81,7 +82,6 @@ $cacheLock = $null
 $dartLock = $null
 $sourceLock = $null
 $workDir = ''
-$cloneStage = ''
 $publishStage = ''
 $exitCode = 1
 $cancelled = $false
@@ -92,7 +92,7 @@ function Assert-WindowsFilePath([string] $FilePath, [switch] $Directory) {
     $parentLength = [Math]::Max($FilePath.LastIndexOf('/'),$FilePath.LastIndexOf('\'))
     if ($Directory) { $parentLength = $FilePath.TrimEnd([char[]]'\/').Length }
     if ($FilePath.Length -ge 260 -or $parentLength -ge 248) {
-        throw "Windows path too long for legacy tools ($($FilePath.Length) characters, directory $parentLength). Use a shorter workspace. Path: $FilePath"
+        throw "Windows path too long for legacy tools ($($FilePath.Length.ToString('N0')) characters, directory $($parentLength.ToString('N0'))). Use a shorter workspace. Path: $FilePath"
     }
 }
 
@@ -105,14 +105,134 @@ function Get-CompactCacheFile([string] $Directory, [string] $Digest, [string] $S
     return $short
 }
 
-function New-StagingPath([string] $Parent, [string] $Prefix) {
+function New-StagingPath(
+    [string] $Parent,
+    [ValidatePattern('^\.[a-z]+(?:-[a-z]+)*-$|^\.f$')][string] $Prefix,
+    [ValidateRange(8,12)][int] $TokenLength = 12
+) {
     # Keep a short random suffix and reject collisions before creating anything.
-    $token = [guid]::NewGuid().ToString('N').Substring(0,12)
-    if ($Prefix -ceq '.f') { $token = $token.Substring(0,8) }
+    $token = [guid]::NewGuid().ToString('N').Substring(0,$TokenLength)
     $candidate = [IO.Path]::Combine($Parent,($Prefix + $token))
     Assert-WindowsFilePath $candidate -Directory
     if (Test-Path -LiteralPath $candidate) { throw "Staging path already exists: $candidate" }
     return $candidate
+}
+
+function New-DownloadStagingPath([string]$FinalPath) {
+    # Keep the digest in the verified cache filename, not in the temporary name.
+    # Windows curl can misreport long output paths as 'bad output glob' (exit 3).
+    if ($FinalPath.Length -ge 260) { throw 'Download cache path is too long for legacy Windows tools. Use a shorter toolchain path; existing cache files are preserved.' }
+    $directory = [IO.Path]::GetDirectoryName($FinalPath)
+    if ([string]::IsNullOrWhiteSpace($directory)) { throw 'Expected an absolute download cache path.' }
+    $temporary = [IO.Path]::Combine($directory,('.dl-' + [Guid]::NewGuid().ToString('N').Substring(0,12) + '.part'))
+    if ($temporary.Length -ge 260) { throw 'Download staging path is too long. Use a shorter toolchain path.' }
+    if ([IO.File]::Exists($temporary) -or [IO.Directory]::Exists($temporary)) { throw 'Download staging path already exists; preserved.' }
+    $temporary
+}
+
+# Only pass private paths created by this run. Never descend into links or junctions.
+function Remove-OwnedTree([string] $Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $pending = [Collections.Generic.Stack[string]]::new()
+    $directories = [Collections.Generic.Stack[string]]::new()
+    $pending.Push($Path)
+    while ($pending.Count) {
+        $current = $pending.Pop()
+        $attributes = [IO.File]::GetAttributes($current)
+        $directory = $attributes -band [IO.FileAttributes]::Directory
+        if ($attributes -band [IO.FileAttributes]::ReparsePoint) {
+            if ($directory) { [IO.Directory]::Delete($current,$false) }
+            else { [IO.File]::Delete($current) }
+            continue
+        }
+        if ($attributes -band [IO.FileAttributes]::ReadOnly) {
+            [IO.File]::SetAttributes($current,($attributes -band (-bnot [IO.FileAttributes]::ReadOnly)))
+        }
+        if ($directory) {
+            $directories.Push($current)
+            foreach ($child in [IO.Directory]::EnumerateFileSystemEntries($current)) { $pending.Push($child) }
+        } else { [IO.File]::Delete($current) }
+    }
+    while ($directories.Count) { [IO.Directory]::Delete($directories.Pop(),$false) }
+}
+
+function Clear-BuildTemporaryPath([string] $Path) {
+    if (-not $Path) { return }
+    try { Remove-OwnedTree $Path }
+    catch { Write-Warning "Could not remove temporary path '$Path'. $($_.Exception.Message)" }
+}
+
+function Acquire-Lock([string] $Path) {
+    if (Test-Path -LiteralPath $Path) { if ((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Unsafe lock file: $Path" } }
+    try { return [IO.File]::Open($Path,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None) }
+    catch { throw "Could not acquire exclusive lock: $Path. Another build may be running. $($_.Exception.Message)" }
+}
+
+function Get-SourceLock([string] $Source, [string] $Project) {
+    $directory = Join-Path $env:LOCALAPPDATA "$Project\locks"
+    Assert-PortableDirectory $directory
+    [void][IO.Directory]::CreateDirectory($directory)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes($Source.TrimEnd('\').ToUpperInvariant())
+        $key = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','')
+    } finally { $sha.Dispose() }
+    return Acquire-Lock (Join-Path $directory "$key.lock")
+}
+
+function Update-StandaloneCheckout([string] $Git, [string] $Directory, [string] $Branch) {
+    if (Capture $Git @('-C',$Directory,'status','--porcelain','--untracked-files=normal')) {
+        throw "Cannot update a checkout with local changes. Commit or move them first. Source: $Directory"
+    }
+    Step 'Updating the official checkout'
+    Run $Git @('-C',$Directory,'fetch','--tags','origin',$Branch)
+    Run $Git @('-C',$Directory,'merge-base','--is-ancestor','HEAD','FETCH_HEAD')
+    Run $Git @('-C',$Directory,'merge','--ff-only','FETCH_HEAD')
+    Run $Git @('-C',$Directory,'submodule','update','--init','--recursive')
+}
+
+function New-StandaloneCheckout([string] $Git, [string] $Destination, [string] $Url, [string] $Branch, [scriptblock] $Validate) {
+    Step "Cloning official sources ($Branch)"
+    $stage = New-StagingPath ([IO.Path]::GetDirectoryName($Destination)) '.clone-'
+    New-Item -ItemType Directory -Path $stage -ErrorAction Stop | Out-Null
+    try {
+        Run $Git @('clone','--branch',$Branch,'--recurse-submodules','--',$Url,$stage)
+        & $Validate $Git $stage
+        [IO.Directory]::Move($stage,$Destination)
+        $stage = ''
+    } finally { Clear-BuildTemporaryPath $stage }
+}
+
+# Local publication time. Division slash (U+2215) and ratio sign (U+2236) are literal filename characters.
+function Get-BuildOutputPath([string] $Root, [datetime] $Time = [datetime]::Now) {
+    $label = $Time.ToString('yyyy∕MM∕dd HH∶mm∶ss', [Globalization.CultureInfo]::InvariantCulture)
+    $path = Join-Path $Root $label
+    $index = 1
+    while (Test-Path -LiteralPath $path) {
+        $index++
+        $path = Join-Path $Root ('{0} ({1})' -f $label,$index)
+    }
+    return $path
+}
+
+function Write-BuildFailure([System.Management.Automation.ErrorRecord] $Failure) {
+    Write-Host "`n[ERROR] [$script:CurrentBuildStep] $($Failure.Exception.Message)" -ForegroundColor Red
+    if ($Failure.ScriptStackTrace) { Write-Host $Failure.ScriptStackTrace -ForegroundColor DarkGray }
+}
+
+function Wait-BuildExit([bool] $Skip) {
+    if ($Skip -or [Console]::IsInputRedirected) { return }
+    try { [void](Read-Host 'Press Enter to exit') }
+    catch { Write-Verbose 'Interactive pause unavailable.' }
+}
+
+function Read-BuildSelection([string[]] $Options) {
+    Write-Host "`nSelect build target:`n" -ForegroundColor Cyan
+    for ($i = 0; $i -lt $Options.Count; $i++) {
+        Write-Host ('  [{0}] {1}' -f ($i + 1),$Options[$i])
+    }
+    Write-Host "`n  [0] Exit`n"
+    return (Read-MenuChoice "Select an option [0-$($Options.Count)]" ([string[]](0..$Options.Count)))
 }
 
 function Read-MenuChoice([string] $Prompt, [string[]] $Allowed) {
@@ -130,6 +250,7 @@ function Read-MenuChoice([string] $Prompt, [string[]] $Allowed) {
 }
 
 function Step([string] $Message) {
+    $script:CurrentBuildStep = $Message
     # The prompt already printed the separator before the next stage.
     if (-not (Get-Variable -Name MenuGapWritten -Scope Script -ValueOnly -ErrorAction Ignore)) { Write-Host '' }
     $script:MenuGapWritten = $false
@@ -142,7 +263,6 @@ function Run([string] $Exe, [string[]] $Arguments, [int[]] $Accepted = @(0)) {
     $previous = $ErrorActionPreference
     try {
         $ErrorActionPreference = 'Continue'
-        Write-Host "> $Exe $($Arguments -join ' ')" -ForegroundColor DarkGray
         & $Exe @Arguments | Out-Host
         $code = $LASTEXITCODE
     } finally { $ErrorActionPreference = $previous }
@@ -220,28 +340,6 @@ function Ensure-Directory([string] $Path) {
 }
 # Delete only operation-owned trees without traversing directory junctions or
 # symlinks. Windows PowerShell 5.1 Remove-Item -Recurse can follow reparse points.
-function Remove-OwnedTree([string] $Path) {
-    if (-not (Test-Path -LiteralPath $Path)) { return }
-    $stack = [Collections.Generic.Stack[object]]::new()
-    $stack.Push([pscustomobject]@{ Path=$Path; Visited=$false })
-    while ($stack.Count -gt 0) {
-        $node = $stack.Pop()
-        $item = Get-Item -LiteralPath $node.Path -Force
-        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            if ($item.PSIsContainer) { [IO.Directory]::Delete($item.FullName,$false) }
-            else { [IO.File]::Delete($item.FullName) }
-        } elseif (-not $item.PSIsContainer) {
-            if ($item.IsReadOnly) { $item.IsReadOnly = $false }
-            [IO.File]::Delete($item.FullName)
-        } elseif ($node.Visited) {
-            if ($item.Attributes -band [IO.FileAttributes]::ReadOnly) { $item.Attributes = $item.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly) }
-            [IO.Directory]::Delete($item.FullName,$false)
-        } else {
-            $stack.Push([pscustomobject]@{ Path=$item.FullName; Visited=$true })
-            foreach ($child in @(Get-ChildItem -LiteralPath $item.FullName -Force)) { $stack.Push([pscustomobject]@{ Path=$child.FullName; Visited=$false }) }
-        }
-    }
-}
 function Add-ToolPath([string] $Directory) {
     if (-not (Test-Path -LiteralPath $Directory -PathType Container)) { throw "Missing tool directory: $Directory" }
     $entries = @($env:Path -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -ne $Directory.TrimEnd('\') })
@@ -274,17 +372,6 @@ function Get-DownloadCurl {
     $command = Get-Command -Name 'curl.exe' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($null -ne $command) { return $command.Source }
     return $null
-}
-function New-DownloadStagingPath([string]$FinalPath) {
-    # Keep the digest in the verified cache filename, not in the temporary name.
-    # Windows curl can misreport long output paths as 'bad output glob' (exit 3).
-    if ($FinalPath.Length -ge 260) { throw 'Download cache path is too long for legacy Windows tools. Use a shorter -BaseDir; existing cache files are preserved.' }
-    $directory = [IO.Path]::GetDirectoryName($FinalPath)
-    if ([string]::IsNullOrWhiteSpace($directory)) { throw 'Expected an absolute download cache path.' }
-    $temporary = [IO.Path]::Combine($directory,('d-' + [Guid]::NewGuid().ToString('N').Substring(0,12) + '.part'))
-    if ($temporary.Length -ge 260) { throw 'Download staging path is too long. Use a shorter -BaseDir.' }
-    if ([IO.File]::Exists($temporary) -or [IO.Directory]::Exists($temporary)) { throw 'Download staging path already exists; preserved.' }
-    $temporary
 }
 function Invoke-CurlDownload([string]$Curl,[string]$Uri,[string]$Path,[switch]$NoRedirect) {
     # Ignore .curlrc. Use the directory and leaf separately to avoid Windows output glob errors.
@@ -509,12 +596,12 @@ function Ensure-WinGet {
     return $winget
 }
 
-function Install-FallbackPackage([string] $Id, [string] $Version = '') {
+function Install-FallbackPackage([string] $Id, [string] $Version = '', [switch] $AutoArchitecture) {
     if ($NoInstall) { throw "Missing prerequisite: $Id. Installation disabled by -NoInstall." }
     $winget = Ensure-WinGet
     Step "Installing $Id"
     $arguments = @('install','--id',$Id,'--exact','--source','winget','--silent','--disable-interactivity','--accept-package-agreements','--accept-source-agreements')
-    if ($Id -ne 'JRSoftware.InnoSetup') { $arguments += @('--architecture','x64') }
+    if (-not $AutoArchitecture) { $arguments += @('--architecture','x64') }
     if ($Version) { $arguments += @('--version',$Version) }
     # Never force an upgrade or downgrade of a developer's existing tools.
     $arguments += '--no-upgrade'
@@ -597,7 +684,7 @@ function Get-PortableTool([string] $Root, [string] $Name, [string] $Repository,
     Assert-WindowsFilePath $archive
     [void][IO.Directory]::CreateDirectory($downloads)
     if (-not (Test-Path -LiteralPath $archive)) {
-        $partial = (New-StagingPath $downloads '.dl-') + '.part'
+        $partial = New-DownloadStagingPath $archive
         try {
             Write-Host "Downloading: $url"
             Receive-DownloadFile -Uri $url -Path $partial
@@ -616,7 +703,7 @@ function Get-PortableTool([string] $Root, [string] $Name, [string] $Repository,
         if (-not (Test-PortableTool (Join-Path $stage $RelativeExe) $VersionPattern)) { throw "Invalid portable $Name executable." }
         [IO.Directory]::Move($stage,$destination)
     } finally {
-        if ([IO.Directory]::Exists($stage)) { [IO.Directory]::Delete($stage,$true) }
+        Clear-BuildTemporaryPath $stage
     }
     if (-not (Test-PortableTool $exe $VersionPattern)) { throw "$Name failed validation at $exe" }
     return $exe
@@ -682,15 +769,13 @@ function Assert-Standalone([string] $Git, [string] $Path) {
 function Select-Target {
     if ($Target) { return $Target }
     if ([Console]::IsInputRedirected) { throw 'Specify -Target for noninteractive input.' }
-    Step 'Nyrna - Build target'
-    Write-Host "`n  [1] Portable ZIP`n  [2] Windows installer (EXE)`n  [3] Both`n  [4] Unpacked release`n`n  [0] Exit`n"
-    $choice = Read-MenuChoice 'Select an option [0-4]' ([string[]](0..4))
+    $choice = Read-BuildSelection @('Portable ZIP','Windows installer (EXE)','Both','Unpacked release')
     return @('','Portable','Installer','Both','Unpacked')[[int]$choice]
 }
 function Confirm-Build([bool] $SeparateDart = $false) {
     if ($AssumeYes) { return $true }
     if ([Console]::IsInputRedirected) { throw 'Specify -Target and -AssumeYes for noninteractive input.' }
-    if ($SeparateDart) { return ((Read-MenuChoice 'Use the separate Dart workspace shown above and continue? [Y/N]' @('Y','N')) -ieq 'Y') }
+    if ($SeparateDart) { Write-Host 'Continuing also approves the Dart workspace shown above.' }
     return ((Read-MenuChoice 'Continue? [Y/N]' @('Y','N')) -ieq 'Y')
 }
 
@@ -1050,7 +1135,7 @@ function Download-Verified([string] $URL, [string] $Archive, [string] $SHA256) {
         Write-Host "Destination: $Archive"
         $partialOwned = $true
         Receive-DownloadFile -Uri $URL -Path $partial -TimeoutSec 120 -NoRedirect
-        Write-Host ('  Download complete: {0:N1} MiB.' -f ((Get-Item -LiteralPath $partial).Length / 1MB))
+        Write-Host ('  Download complete: {0:N1} MiB.' -f ([IO.FileInfo]::new($partial).Length / 1MB))
         Write-Host 'Verifying downloaded archive SHA-256...'
         if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $SHA256) { throw "SHA-256 mismatch: $URL" }
         [IO.File]::Move($partial,$Archive)
@@ -1366,7 +1451,7 @@ function Ensure-Flutter($Requirements, [string] $CacheRoot, [string] $ArchiveRoo
     $archive = Get-CompactCacheFile $downloads $selected.SHA256 '.zip'
     if ($legacy.Length -lt 260 -and [IO.File]::Exists($legacy)) { $archive = $legacy }
     Download-Verified $selected.URL $archive $selected.SHA256
-    $stage = New-StagingPath $CacheRoot '.f'
+    $stage = New-StagingPath $CacheRoot '.f' 8
     if (Test-Path -LiteralPath $stage) { throw 'Unexpected SDK staging directory collision.' }
     $ownedSdkPaths = [Collections.Generic.Stack[string]]::new()
     try {
@@ -1539,7 +1624,7 @@ function Get-SetupRuntimeArchitectures($Manifest,[string[]] $SetupArgs) {
 function Initialize-VcRuntimes([string] $Bootstrapper,[string] $InstanceRoot,[string[]] $SetupArgs) {
     if ($NoInstall -or $NoVisualStudioChanges -or -not (Test-MissingX86PowerShell)) { return }
     Step 'Windows PowerShell x86 missing - checking Visual C++ runtimes before VS setup'
-    $stage = New-StagingPath ([IO.Path]::GetTempPath()) 'vc-'
+    $stage = New-StagingPath ([IO.Path]::GetTempPath()) '.kit-'
     New-Item -ItemType Directory -Path $stage -ErrorAction Stop | Out-Null
     try {
         if ($InstanceRoot) {
@@ -1559,7 +1644,7 @@ function Initialize-VcRuntimes([string] $Bootstrapper,[string] $InstanceRoot,[st
         $files = @{}
         foreach ($item in $plan) { $files[$item.Arch] = Get-SetupRuntimeFile $item $stage }
         foreach ($item in $plan) { Install-SetupRuntime $item $files[$item.Arch] }
-    } finally { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+    } finally { Clear-BuildTemporaryPath $stage }
 }
 
 function Run-VsInstaller([string] $Exe, [string[]] $Arguments, [string] $InstanceRoot = '') {
@@ -1893,7 +1978,7 @@ function Assert-InnoEngineVersion([version] $Actual, [version] $Expected) {
 }
 function Get-InnoCompilerInfo([string] $Path, [string] $ProbeRoot, [version] $ExpectedVersion = $null) {
     Assert-InnoCompilerFiles $Path
-    $probeDir = New-StagingPath $ProbeRoot '.inno-probe-'
+    $probeDir = New-StagingPath $ProbeRoot '.probe-'
     if (Test-Path -LiteralPath $probeDir) { throw "Unexpected Inno Setup probe directory collision: $probeDir" }
     Ensure-Directory $probeDir
     try {
@@ -2004,7 +2089,7 @@ function Ensure-InnoSetup([string] $CacheRoot, [string] $Git) {
         $listing = Capture $winget @('show','--id','JRSoftware.InnoSetup','--exact','--source','winget','--versions','--accept-source-agreements','--disable-interactivity')
         $versions = @([regex]::Matches(($listing -join "`n"),'(?m)^\s*(6\.\d+(?:\.\d+){1,2})\s*$') | ForEach-Object { [version]$_.Groups[1].Value } | Sort-Object -Descending)
         if (-not $versions.Count) { throw 'WinGet has no compatible Inno Setup 6 release.' }
-        Install-FallbackPackage 'JRSoftware.InnoSetup' ($versions[0].ToString())
+        Install-FallbackPackage 'JRSoftware.InnoSetup' ($versions[0].ToString()) -AutoArchitecture
         $compiler = Find-InnoSetup $CacheRoot
         if (-not $compiler) { throw 'Inno Setup unavailable after WinGet installation.' }
         return $compiler
@@ -2036,7 +2121,7 @@ function Get-PortableInnoSetup([string] $CacheRoot, [string] $Git) {
     if ($blob -notmatch '^[a-f0-9]{40}$') { throw 'Invalid innounp Git blob identity.' }
     $archive = Get-CompactCacheFile $downloads $blob '.zip' 'innounp-2-'
     Save-InnoDownload $url $archive $blob $Git
-    $stage = New-StagingPath $CacheRoot '.inno-'
+    $stage = New-StagingPath $CacheRoot '.kit-'
     $final = Join-Path $CacheRoot ('inno-setup-' + $release.Version + '-' + $release.SHA256.Substring(0,16))
     if ((Test-Path -LiteralPath $stage) -or (Test-Path -LiteralPath $final)) { throw 'Inno Setup staging or compiler destination already exists. Move an incomplete cache aside manually.' }
     try {
@@ -2072,7 +2157,7 @@ function Publish-CheckoutFiles([string] $Stage, [string] $Directory) {
     # Staging and history share the external build root, outside the source.
     $parent = Split-Path -Parent $Stage
     Assert-SafeDirectory $parent
-    $history = Join-Path $parent ('checkout-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+    $history = Get-BuildOutputPath $parent
     $manifest = Join-Path $Stage 'build-info.txt'
     $report = Join-Path $history 'build-info.txt'
     $previous = Join-Path $history 'previous'
@@ -2169,11 +2254,6 @@ function Assert-Bundle([string] $Root) {
 function Copy-Bundle([string] $Source, [string] $Destination) {
     New-SourceSnapshot $Source $Destination -IncludeGenerated
 }
-function Acquire-Lock([string] $Path) {
-    if (Test-Path -LiteralPath $Path) { if ((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Unsafe lock file: $Path" } }
-    try { return [IO.File]::Open($Path,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None) }
-    catch { throw "Could not acquire exclusive lock: $Path. Another build may be running. $($_.Exception.Message)" }
-}
 
 try {
     if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'A 64-bit Windows x64 PowerShell process is required.' }
@@ -2181,8 +2261,6 @@ try {
     if ($AssumeYes -and -not $Target) { throw '-AssumeYes requires an explicit -Target.' }
     $bootstrapRoot = $PSScriptRoot
     Assert-BuildPathWhitespaceFree (Get-FullPath $bootstrapRoot) 'Script directory'
-    $script:SelectedTarget = Select-Target
-    if (-not $script:SelectedTarget) { $cancelled = $true; $exitCode = 0; return }
     $local = if ($RepoDir) { Get-FullPath $RepoDir } else { Find-SourceRoot $bootstrapRoot }
     $standalone = -not $local
     $source = if ($standalone) { Join-Path $bootstrapRoot 'nyrna' } else { $local }
@@ -2218,12 +2296,6 @@ try {
     # Validate the chosen cache before installing or downloading anything.
     Assert-SafeDirectory $pubCache
     if ((Test-Within $pubCache $source) -or (Test-Within $pubCache $dist)) { throw 'PUB_CACHE must not be inside the original source or distribution directory.' }
-    Step 'Build configuration'
-    if (-not ($NoInstall -or $NoVisualStudioChanges) -and (Test-MissingX86PowerShell)) {
-        Write-Host 'VC++ runtimes : Before VS setup, update missing or outdated x86/x64 runtimes system-wide (PowerShell x86 absent).'
-    }
-    Write-Host "Source:       $source`nToolchain:    $base`nPub cache:    $pubCache`nDistribution: $dist`nTarget:       $script:SelectedTarget`nUpdate:       $UpdateSource`nNoInstall:    $NoInstall"
-    if (-not $NoInstall) { Write-Host 'Fallback    : Install missing tools via WinGet if portable sources are unavailable (includes WinGet setup if needed).' }
     $stageParent = $dist
     if ($checkoutOutput) {
         $stageParent = $layout.History
@@ -2233,18 +2305,30 @@ try {
                 throw "Checkout history must be separate from source and toolchain: $stageParent"
             }
         }
-        Write-Host "History     : $stageParent"
     }
     if ($separateDart) {
         foreach ($other in @($base,$source,$dist,$stageParent)) {
             if ((Test-Within $dartRoot $other) -or (Test-Within $other $dartRoot)) { throw "Dart workspace overlaps $other" }
         }
-        Write-Warning 'Parentheses in the toolchain path break Dart native hooks.'
-        Write-Host "Dart workspace: $dartRoot (persistent Flutter SDK, default Pub cache and temporary build files)"
-        Write-Host 'Git, Inno Setup, downloaded archives and output stay in the paths shown above.'
-        Write-Host 'The existing Flutter ZIP can be reused. A separate SDK extraction and Pub restore may require additional disk space.'
     }
-    if (-not (Confirm-Build $separateDart)) { $cancelled = $true; $exitCode = 0; return }
+    $script:SelectedTarget = Select-Target
+    if (-not $script:SelectedTarget) { $cancelled = $true; $exitCode = 0; return }
+    Step 'Nyrna - Build configuration'
+    Write-Host "Source        : $source"
+    Write-Host "Source mode   : $(if ($standalone) { 'Standalone' } else { 'Existing checkout' })"
+    Write-Host "Toolchain     : $base"
+    Write-Host "Output        : $dist"
+    if ($checkoutOutput) { Write-Host "History       : $stageParent" }
+    if ($separateDart) { Write-Host "Dart workspace: $dartRoot (Flutter SDK and temporary build files)" }
+    Write-Host "Pub cache     : $pubCache"
+    Write-Host "Target        : $script:SelectedTarget"
+    if (-not ($NoInstall -or $NoVisualStudioChanges) -and (Test-MissingX86PowerShell)) {
+        Write-Host 'VC++ runtimes : Before VS setup, update missing or outdated x86/x64 runtimes system-wide (PowerShell x86 absent).'
+    }
+    Write-Host "Update        : $([bool]$UpdateSource)"
+    Write-Host "Install       : $(-not $NoInstall)"
+    if (-not $NoInstall) { Write-Host 'Fallback      : WinGet if portable tools are unavailable (includes WinGet setup if needed).' }
+    if (-not (Confirm-Build $separateDart)) { Write-Host 'Build cancelled.'; $cancelled = $true; $exitCode = 0; return }
     [Net.ServicePointManager]::SecurityProtocol = $originalTls -bor [Net.SecurityProtocolType]::Tls12
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
     Ensure-Directory $base; Ensure-Directory $dist
@@ -2255,29 +2339,17 @@ try {
     }
     # Lock beside the checkout rather than creating files inside it. A common
     # local lock root serializes runs even when -BaseDir differs.
-    $lockRoot = Join-Path $env:LOCALAPPDATA 'Nyrna-Build-Bootstrapper\locks'; Ensure-Directory $lockRoot
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try { $key = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($source.ToUpperInvariant())))).Replace('-','') } finally { $sha.Dispose() }
-    $sourceLock = Acquire-Lock (Join-Path $lockRoot ($key + '.lock'))
+    $sourceLock = Get-SourceLock $source 'Nyrna-Build-Bootstrapper'
     Step 'Acquiring source'
     $git = Ensure-Git $base
     $env:GIT_OPTIONAL_LOCKS = '0'
     if ($standalone) {
         if (-not (Test-Path -LiteralPath $source)) {
-            $newClone = New-StagingPath $parent '.nyrna-clone-'
-            if (Test-Path -LiteralPath $newClone) { throw 'Unexpected clone staging directory collision.' }
-            $cloneStage = $newClone
-            Run $git @('clone','--branch',$upstreamBranch,'--recurse-submodules',$sourceUrl,$cloneStage)
-            Assert-Standalone $git $cloneStage
-            [IO.Directory]::Move($cloneStage,$source); $cloneStage = ''
+            New-StandaloneCheckout $git $source $sourceUrl $upstreamBranch { param($g,$checkout) Assert-Standalone $g $checkout }
         }
         Assert-Standalone $git $source
         if ($UpdateSource) {
-            if (Capture $git @('-C',$source,'status','--porcelain','--untracked-files=all')) { throw 'Standalone checkout has local changes; refusing to update.' }
-            Run $git @('-C',$source,'fetch','--tags','origin',$upstreamBranch)
-            Run $git @('-C',$source,'merge-base','--is-ancestor','HEAD','FETCH_HEAD')
-            Run $git @('-C',$source,'merge','--ff-only','FETCH_HEAD')
-            Run $git @('-C',$source,'submodule','update','--init','--recursive')
+            Update-StandaloneCheckout $git $source $upstreamBranch
             Assert-Standalone $git $source
         }
     }
@@ -2345,7 +2417,7 @@ try {
         Step 'Packaging selected distribution'
         Assert-SafeDirectory $stageParent
         [void][IO.Directory]::CreateDirectory($stageParent)
-        $newPublish = New-StagingPath $stageParent '.stage-'
+        $newPublish = New-StagingPath $stageParent '.staging-'
         if (Test-Path -LiteralPath $newPublish) { throw 'Unexpected distribution staging directory collision.' }
         $publishStage = $newPublish; Ensure-Directory $publishStage
         if ($script:SelectedTarget -in @('Installer','Both')) {
@@ -2379,31 +2451,25 @@ try {
             Publish-CheckoutFiles $publishStage $dist
             $final = $dist
         } else {
-            $final = Join-Path $dist ("$($requirements.Version)-$script:SelectedTarget-" + (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss-fff'))
+            $final = Get-BuildOutputPath $dist
             if (Test-Path -LiteralPath $final) { throw "Distribution already exists: $final" }
             [IO.Directory]::Move($publishStage,$final); $publishStage = ''
         }
-        Step 'Build completed successfully'
+        Step 'Build completed'
         Write-Host "Output: $final" -ForegroundColor Green
         $exitCode = 0
     } finally { Pop-Location }
 } catch {
-    Write-Host "`nERROR: $($_.Exception.Message)" -ForegroundColor Red
-    Write-Host $_.ScriptStackTrace -ForegroundColor DarkGray
+    Write-BuildFailure $_
     $exitCode = 1
 } finally {
-    foreach ($path in @($workDir,$cloneStage,$publishStage)) {
-        if ($path -and (Test-Path -LiteralPath $path)) {
-            try { Remove-OwnedTree $path } catch { Write-Warning "Unable to remove owned staging directory ${path}: $($_.Exception.Message)" }
-        }
-    }
+    foreach ($temporary in @($publishStage,$workDir)) { Clear-BuildTemporaryPath $temporary }
     if ($null -ne $sourceLock) { $sourceLock.Dispose() }
     if ($null -ne $dartLock) { $dartLock.Dispose() }
     if ($null -ne $cacheLock) { $cacheLock.Dispose() }
     foreach ($name in $originalEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name,$originalEnvironment[$name],'Process') }
     [Net.ServicePointManager]::SecurityProtocol = $originalTls
     [Console]::OutputEncoding = $originalConsoleEncoding
-    if (-not $cancelled -and -not $NoPause -and -not [Console]::IsInputRedirected) { [void](Read-Host 'Press Enter to exit') }
-    if ($cancelled) { exit 0 }
+    Wait-BuildExit ($NoPause -or $cancelled)
 }
 exit $exitCode

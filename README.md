@@ -55,7 +55,7 @@ See also my other [Build Bootstrapper projects](https://github.com/ElektroStudio
 
 ### Interactive build configuration
 
-Type the option number and press **Enter**. You can edit your choice before submitting it. For confirmation, type **Y** or **N** and press **Enter**. Empty or invalid input repeats the prompt. Enter **0** to exit.
+The script checks workspace paths before target selection. Type the option number and press **Enter**. Enter **0** to exit. Confirm with **Y** or **N** followed by **Enter**. Empty or invalid input repeats the prompt.
 
 | Target | Output |
 | --- | --- |
@@ -156,6 +156,12 @@ Git and Visual Studio do not need to be installed beforehand. Flutter and missin
 
 ## Usage
 
+### Windows output folders
+
+Each new run under `-build` uses local time, for example `2026∕12∕13 00∶59∶43`. The division slash (U+2215) and ratio sign (U+2236) are part of a single folder name. If that name already exists, the next run uses `2026∕12∕13 00∶59∶43 (2)`. Earlier builds stay intact.
+
+Inside a Nyrna checkout, packages still go to `output/`. Reports and backups use the same date format under `nyrna-build/`.
+
 ### Portable dependencies
 
 The first MinGit download uses the latest stable x64 ZIP and verifies its SHA-256 using the official GitHub release or Scoop Main metadata. Later runs use the local executable without a release lookup. `-NoInstall` allows existing tools only. Portable acquisition does not require WinGet.
@@ -164,7 +170,7 @@ The first MinGit download uses the latest stable x64 ZIP and verifies its SHA-25
 
 New cache names for Flutter, MinGit and Inno Setup downloads use 16 hexadecimal digits of the digest. The bootstrapper checks the full digest and can reuse existing files with longer names.
 
-Dart native hooks may split executable and argument paths at a parenthesis, even when Flutter itself starts. If the default toolchain path contains parentheses, the interactive confirmation offers a separate physical workspace under `%LOCALAPPDATA%\Nyrna\<16 hex digits>`. The suffix is derived from the toolchain path. Accepting places the managed Flutter SDK, default Pub cache and temporary source snapshot there. The SDK and packages persist for reuse. The original source, Git, Inno Setup, ZIP downloads and distribution stay in place. The first run may need another SDK extraction and package downloads. Existing SDKs are left untouched. No drive mappings or links are created.
+If the default toolchain path contains parentheses, the interactive confirmation offers a separate physical workspace under `%LOCALAPPDATA%\Nyrna\<16 hex digits>`. The suffix is derived from the toolchain path. Accepting places the managed Flutter SDK, default Pub cache and temporary source snapshot there. The SDK and packages persist for reuse. The original source, Git, Inno Setup, ZIP downloads and distribution stay in place. The first run may need another SDK extraction and package downloads. Existing SDKs are left untouched. No drive mappings or links are created.
 
 For unattended builds, or if the suggested path contains whitespace or parentheses, select a safe `-BaseDir`. Explicit `-FlutterDir` and configured `PUB_CACHE` paths must also be free of whitespace and parentheses. The bootstrapper skips incompatible SDK paths during discovery.
 
@@ -176,7 +182,7 @@ Keep the script, checkout, output, toolchain, Flutter SDK and Pub cache paths fr
 
 Existing checkouts receive validated packages in `output/`. The build runs in an isolated snapshot that excludes previous packages.
 
-Standalone builds and explicit `-DistDir` overrides keep their timestamped directories. In an existing checkout, the script stages packages outside the source and stores `build-info.txt` and any displaced artifacts in the sibling `nyrna-build/checkout-<run>/` directory. Backups are under `previous/`. The configuration shows the history root. Failed publication attempts to restore the previous files. Older reports and backups are left untouched.
+Standalone builds and explicit `-DistDir` overrides keep their timestamped directories. In an existing checkout, the script stages packages outside the source and stores `build-info.txt` and any displaced artifacts in the sibling `nyrna-build/2026∕12∕13 00∶59∶43/` directory. Backups are under `previous/`. The configuration shows the history root. Failed publication attempts to restore the previous files. Older reports and backups are left untouched.
 
 Flutter and innounp ZIP extraction shows grouped entry counts and refreshes at most twice per second, plus completion. Recoverable errors trigger one `Expand-Archive` retry in an empty staging directory.
 
@@ -214,7 +220,7 @@ Nyrna-Build-Bootstrapper/src/
 │   ├── inno-setup-<version>-<sha256-prefix>/ (if extracted)
 │   └── pub-cache/
 └── nyrna-build/
-    └── <version>-Both-yyyy-MM-dd_HH-mm-ss-fff/
+    └── 2026∕12∕13 00∶59∶43/
         ├── Nyrna-Windows-Portable.zip
         ├── Nyrna-Windows-Installer.exe
         └── build-info.txt

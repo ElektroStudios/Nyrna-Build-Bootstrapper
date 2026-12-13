@@ -74,6 +74,6 @@ try {
     Save-InnoDownload 'https://github.com/jrsoftware/issrc/releases/download/is-6_4_0/innosetup-6.4.0.exe' $installer $digest
     Assert-Rejected { Save-InnoDownload 'https://github.com/jrsoftware/issrc/releases/download/is-6_4_0/innosetup-6.4.0.exe' $installer ('0' * 64) } 'integrity check failed'
     if ($script:calls -ne 'CCC') { throw 'Unexpected Inno cache behavior' }
-    if ([IO.Directory]::GetFiles($dir,'download-*.part').Length) { throw 'Staging file left behind' }
+    if ([IO.Directory]::GetFiles($dir,'.dl-*.part').Length) { throw 'Staging file left behind' }
     Write-Host 'PASS: download selection, failure, cancellation, cleanup and local progress'
 } finally { Remove-Item -LiteralPath $dir -Recurse -Force }

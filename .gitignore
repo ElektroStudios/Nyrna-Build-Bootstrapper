@@ -20,3 +20,7 @@ Desktop.ini
 # AI submitted artifacts
 commit.txt
 release*notes.md
+
+# Private checkout before validation and publication
+/src/.clone-*/
+/.clone-*/
