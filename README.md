@@ -10,16 +10,6 @@ You can download and run the script on its own: it automatically clones the offi
 
 It complements the official build commands in [`BUILDING.md`](https://github.com/Merrit/nyrna/blob/main/BUILDING.md), the Windows [CI workflow](https://github.com/Merrit/nyrna/blob/main/.github/workflows/build-windows.yml), and the upstream [Inno Setup configuration](https://github.com/Merrit/nyrna/blob/main/packaging/windows/inno_setup.iss). It builds locally without invoking the upstream release publisher or Microsoft Store packaging.
 
-## Dependency recovery
-
-Public file transfers can switch from `curl.exe` to foreground BITS and then `Invoke-WebRequest` on recoverable network or HTTP errors. Cancellation and failed integrity checks do not authorize installation.
-
-Reuse working Git or cached MinGit first. If the GitHub API is unavailable, read MinGit metadata from Scoop Main and verify the official GitHub archive. If portable acquisition is unavailable, install Git for Windows via WinGet.
-
-Only Installer and Both need Inno Setup. If portable acquisition is unavailable, select the latest compatible 6.x version offered by WinGet and validate the compiler.
-
-When a package requires WinGet, the script checks the client, tries to register App Installer, then uses `Microsoft.WinGet.Client` to install or repair WinGet and verifies it again. This may install the NuGet provider and the module from PowerShell Gallery for the current user. `-NoInstall` blocks these changes. Windows policies or missing AppX components can prevent setup.
-
 ## Motivation
 
 I wanted to build Nyrna from the latest commits without having to wait for another official release or remember the environment setup and packaging commands every time.
